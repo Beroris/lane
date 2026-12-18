@@ -1,0 +1,502 @@
+import { Theme, Icons } from "theme.slint";
+import { App, MdBlock, CommentRow, ActivityRow } from "state.slint";
+import { Icon, IconButton, Button, StatusIcon, PriorityIcon, KindIcon, LabelChip, Segmented, Field, Divider, ScrollView, Avatar } from "widgets.slint";
+
+// One block of a description. Sized from its own text at its own width, so long paragraphs
+// take the room they need.
+component MdBlockView inherits Rectangle {
+    in property <MdBlock> b;
+    callback toggle(int);
+    callback edit();
+    property <bool> listed: b.kind == 2 || b.kind == 3 || b.kind == 6;
+    // Headings and code are plain text; the rest can hold bold, italics, code and links.
+    property <bool> plain: b.kind == 1 || b.kind == 4;
+    property <length> indent: b.kind == 6 ? 28px : listed ? 24px : b.kind == 5 ? 12px : 0px;
+    property <length> inset: b.kind == 4 ? 10px : 0px;
+    height: b.kind == 7 ? 9px : plain ? words.preferred-height + inset * 2 : max(18px, rich.preferred-height);
+
+    // Code sits on a quiet block.
+    if root.b.kind == 4: Rectangle {
+        border-radius: Theme.radius-small;
+        background: Theme.raised;
+    }
+    if root.b.kind == 5: Rectangle {
+        x: 0;
+        width: 2px;
+        border-radius: 1px;
+        background: Theme.faint;
+    }
+    if root.b.kind == 7: Rectangle {
+        height: 1px;
+        background: Theme.divider;
+    }
+    words := Text {
+        visible: root.plain;
+        x: root.inset;
+        y: root.inset;
+        width: parent.width - root.inset * 2;
+        text: root.plain ? root.b.text : "";
+        color: Theme.text;
+        font-family: root.b.kind == 4 ? "Cascadia Mono" : "Geist";
+        font-size: root.b.kind == 4 ? Theme.small : root.b.level == 1 ? 17px : root.b.level == 2 ? 15px : 13px;
+        font-weight: root.b.kind == 4 ? 400 : 600;
+        wrap: word-wrap;
+    }
+    rich := StyledText {
+        visible: !root.plain && root.b.kind != 7;
+        x: root.indent;
+        y: 0;
+        width: parent.width - root.indent;
+        text: root.b.rich;
+        default-color: root.b.kind == 3 && root.b.checked ? Theme.tertiary : root.b.kind == 5 ? Theme.secondary : Theme.text;
+        default-font-size: Theme.body;
+        link-color: Theme.accent;
+    }
+    // A click anywhere on the block starts editing. Over the text, which would otherwise keep the click.
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { root.edit(); }
+    }
+    if root.b.kind == 2: Rectangle {
+        x: 6px;
+        y: 7px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.tertiary;
+    }
+    if root.b.kind == 6: Text {
+        x: 0;
+        y: 0;
+        width: 20px;
+        height: 18px;
+        text: root.b.level + ".";
+        color: Theme.tertiary;
+        font-size: Theme.body;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    if root.b.kind == 3: Rectangle {
+        x: 1px;
+        y: 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 4px;
+        background: root.b.checked ? Theme.accent : transparent;
+        border-width: root.b.checked ? 0px : 1.5px;
+        border-color: cta.has-hover ? Theme.secondary : Theme.faint;
+        accessible-role: checkbox;
+        accessible-label: root.b.text;
+        accessible-checkable: true;
+        accessible-checked: root.b.checked;
+        accessible-action-default => { root.toggle(root.b.line); }
+        if root.b.checked: Icon { d: Icons.check; size: 11px; weight: 2.4px; color: Theme.on-accent; }
+        cta := TouchArea {
+            x: -4px;
+            y: -4px;
+            width: 22px;
+            height: 22px;
+            mouse-cursor: pointer;
+            clicked => { root.toggle(root.b.line); }
+        }
+    }
+}
+
+// A description drawn from its Markdown: headings, lists, checkboxes, code, quotes.
+export component MdView inherits VerticalLayout {
+    in property <[MdBlock]> blocks;
+    callback toggle(int);
+    callback edit();
+    spacing: 7px;
+    for b in root.blocks: MdBlockView {
+        b: b;
+        toggle(line) => { root.toggle(line); }
+        edit => { root.edit(); }
+    }
+}
+
+// One fact about the item: its name, then the value as a button that opens the chooser.
+component Prop inherits Rectangle {
+    in property <string> label;
+    callback pick(length, length);
+    height: 30px;
+    HorizontalLayout {
+        Text {
+            text: root.label;
+            color: Theme.tertiary;
+            font-size: Theme.body;
+            width: 82px;
+            vertical-alignment: center;
+        }
+        value := Rectangle {
+            horizontal-stretch: 0;
+            border-radius: Theme.radius-small;
+            background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: root.label;
+            accessible-action-default => { root.pick(self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+            animate background { duration: Theme.quick; }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 10px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+                @children
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.pick(value.absolute-position.x, value.absolute-position.y + value.height + 4px); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+component PropText inherits Text {
+    in property <bool> empty;
+    color: empty ? Theme.tertiary : Theme.text;
+    font-size: Theme.body;
+    overflow: elide;
+}
+
+component CommentView inherits Rectangle {
+    in property <CommentRow> entry;
+    height: 25px + words.preferred-height;
+    Avatar { x: 0; y: 0; initial: root.entry.initial; you: root.entry.you; size: 22px; }
+    Text {
+        x: 32px;
+        y: 0;
+        height: 22px;
+        text: root.entry.author;
+        color: Theme.text;
+        font-size: Theme.small;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 22px;
+        text: root.entry.when;
+        color: Theme.tertiary;
+        font-size: Theme.small;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    words := Text {
+        x: 32px;
+        y: 25px;
+        width: parent.width - 32px;
+        text: root.entry.body;
+        color: Theme.text;
+        font-size: Theme.body;
+        wrap: word-wrap;
+    }
+}
+
+component HistoryView inherits Rectangle {
+    in property <ActivityRow> entry;
+    height: max(18px, words.preferred-height);
+    Avatar { x: 2px; y: 0; initial: root.entry.initial; you: root.entry.you; size: 18px; }
+    words := Text {
+        x: 32px;
+        y: 0;
+        width: parent.width - 32px - when.width - 10px;
+        text: root.entry.actor + " " + root.entry.text;
+        color: Theme.secondary;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+    when := Text {
+        x: parent.width - self.width;
+        y: 0;
+        width: self.preferred-width;
+        text: root.entry.when;
+        color: Theme.tertiary;
+        font-size: Theme.small;
+    }
+}
+
+// The open item, on the right of the page. Everything on it can be changed in place.
+export component DetailPanel inherits Rectangle {
+    // The description is being typed rather than shown.
+    property <bool> editing;
+    property <int> shown: App.detail.id;
+    // Drawn hidden for one frame, then slides in.
+    property <bool> ready;
+    property <length> slide: ready ? 0px : 16px;
+    changed shown => { editing = false; }
+    animate slide { duration: Theme.calm; easing: ease-out; }
+    Timer {
+        interval: 12ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
+
+    Rectangle {
+        x: root.slide;
+        width: parent.width;
+        opacity: root.ready ? 1 : 0;
+        background: Theme.panel;
+        animate opacity { duration: Theme.calm; easing: ease-out; }
+        // Clicks on the panel stay on it.
+        TouchArea { }
+        Rectangle { x: 0; width: 1px; background: Theme.panel-edge; }
+
+        VerticalLayout {
+            HorizontalLayout {
+                height: 48px;
+                padding-left: 20px;
+                padding-right: 10px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+                KindIcon { kind: App.detail.kind; }
+                Text {
+                    text: App.detail.key;
+                    color: Theme.secondary;
+                    font-size: Theme.small;
+                }
+                if App.detail.archived: Text {
+                    text: "Archived";
+                    color: Theme.warning;
+                    font-size: Theme.small;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton {
+                    icon: Icons.more;
+                    tip: "More";
+                    clicked => { App.detail-menu(self.left, self.bottom + 4px); }
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tip: "Close (Esc)";
+                    clicked => { App.close-detail(); }
+                }
+            }
+            sv := ScrollView {
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: sv.visible-width;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-bottom: 20px;
+                    spacing: 4px;
+                    alignment: start;
+
+                    Rectangle {
+                        min-height: title.preferred-height;
+                        title := TextInput {
+                            width: parent.width;
+                            text <=> App.detail-title;
+                            color: Theme.text;
+                            font-size: Theme.title;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            single-line: false;
+                            selection-background-color: Theme.accent-fill;
+                            selection-foreground-color: Theme.text;
+                            accessible-label: "Title";
+                            changed has-focus => {
+                                if !self.has-focus { App.detail-commit(); }
+                            }
+                            key-pressed(e) => {
+                                if e.text == Key.Return || e.text == Key.Escape {
+                                    self.clear-focus();
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                        if App.detail-title == "": Text {
+                            x: 0;
+                            text: "Title";
+                            color: Theme.faint;
+                            font-size: Theme.title;
+                            font-weight: 600;
+                        }
+                    }
+                    Rectangle { height: 8px; }
+
+                    Prop {
+                        label: "Status";
+                        pick(x, y) => { App.detail-field("status", x, y); }
+                        StatusIcon { kind: App.detail.status-kind; ground: Theme.panel; }
+                        PropText { text: App.detail.status; }
+                    }
+                    Prop {
+                        label: "Priority";
+                        pick(x, y) => { App.detail-field("priority", x, y); }
+                        PriorityIcon { level: App.detail.priority; ground: Theme.panel; }
+                        PropText { text: App.detail.priority-name; empty: App.detail.priority == 0; }
+                    }
+                    Prop {
+                        label: "Type";
+                        pick(x, y) => { App.detail-field("kind", x, y); }
+                        KindIcon { kind: App.detail.kind; }
+                        PropText { text: App.detail.kind-name; }
+                    }
+                    Prop {
+                        label: "Module";
+                        pick(x, y) => { App.detail-field("module", x, y); }
+                        Icon { d: Icons.module; size: 14px; weight: 1.4px; color: Theme.tertiary; }
+                        PropText { text: App.detail.module == "" ? "None" : App.detail.module; empty: App.detail.module == ""; }
+                    }
+                    Prop {
+                        label: "Labels";
+                        pick(x, y) => { App.detail-field("labels", x, y); }
+                        if App.detail.labels.length == 0: Icon { d: Icons.label; size: 14px; weight: 1.4px; color: Theme.tertiary; }
+                        if App.detail.labels.length == 0: PropText { text: "None"; empty: true; }
+                        for chip in App.detail.labels: LabelChip { chip: chip; }
+                    }
+                    Prop {
+                        label: "Due";
+                        pick(x, y) => { App.detail-field("due", x, y); }
+                        Icon {
+                            d: Icons.calendar;
+                            size: 14px;
+                            weight: 1.4px;
+                            color: App.detail.due-state == 3 ? Theme.danger : App.detail.due-state == 2 ? Theme.warning : Theme.tertiary;
+                        }
+                        PropText {
+                            text: App.detail.due == "" ? "No date" : App.detail.due;
+                            empty: App.detail.due == "";
+                            color: App.detail.due == "" ? Theme.tertiary : App.detail.due-state == 3 ? Theme.danger : App.detail.due-state == 2 ? Theme.warning : Theme.text;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 25px;
+                        Divider { }
+                    }
+
+                    // The description: shown from its Markdown until it is clicked, then typed as text.
+                    if !root.editing && App.detail-description != "": Rectangle {
+                        min-height: md.preferred-height;
+                        md := MdView {
+                            width: parent.width;
+                            blocks: App.detail-blocks;
+                            toggle(line) => { App.toggle-check(line); }
+                            edit => { root.editing = true; }
+                        }
+                    }
+                    if !root.editing && App.detail-description == "": Rectangle {
+                        height: 28px;
+                        Text {
+                            x: 0;
+                            text: "Add a description. Markdown works.";
+                            color: Theme.faint;
+                            font-size: Theme.body;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: MouseCursor.text;
+                            clicked => { root.editing = true; }
+                        }
+                    }
+                    if root.editing: Rectangle {
+                        min-height: max(96px, editor.preferred-height + 20px);
+                        border-radius: Theme.radius-small;
+                        background: Theme.raised;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        TouchArea {
+                            mouse-cursor: MouseCursor.text;
+                            clicked => { editor.focus(); }
+                        }
+                        editor := TextInput {
+                            x: 10px;
+                            y: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height - 20px;
+                            text <=> App.detail-description;
+                            color: Theme.text;
+                            font-size: Theme.body;
+                            wrap: word-wrap;
+                            single-line: false;
+                            selection-background-color: Theme.accent-fill;
+                            selection-foreground-color: Theme.text;
+                            accessible-label: "Description";
+                            init => { self.focus(); }
+                            changed has-focus => {
+                                if !self.has-focus {
+                                    root.editing = false;
+                                    App.detail-commit();
+                                }
+                            }
+                            key-pressed(e) => {
+                                if e.text == Key.Escape || (e.text == Key.Return && e.modifiers.control) {
+                                    self.clear-focus();
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                    }
+                    if root.editing: Text {
+                        text: "Esc or Ctrl Enter to finish";
+                        color: Theme.tertiary;
+                        font-size: Theme.tiny;
+                        height: 20px;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        height: 25px;
+                        Divider { }
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+                        Segmented {
+                            options: [App.detail-comments.length == 0 ? "Comments" : "Comments  " + App.detail-comments.length, "History"];
+                            selected <=> App.detail-tab;
+                        }
+                    }
+                    Rectangle { height: 8px; }
+                    if App.detail-tab == 0: VerticalLayout {
+                        spacing: 14px;
+                        for c in App.detail-comments: CommentView { entry: c; }
+                        if App.detail-comments.length == 0: Text {
+                            text: "No comments yet.";
+                            color: Theme.tertiary;
+                            font-size: Theme.small;
+                        }
+                    }
+                    if App.detail-tab == 1: VerticalLayout {
+                        spacing: 10px;
+                        for h in App.detail-history: HistoryView { entry: h; }
+                        Text {
+                            text: "Created " + App.detail.created;
+                            color: Theme.tertiary;
+                            font-size: Theme.small;
+                        }
+                    }
+                }
+            }
+            if App.detail-tab == 0: Rectangle {
+                height: 52px;
+                Divider { y: 0; }
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    Field {
+                        text <=> App.comment-draft;
+                        hint: "Leave a comment";
+                        horizontal-stretch: 1;
+                        accepted => { App.send-comment(); }
+                        escaped => { App.close-detail(); }
+                    }
+                    Button {
+                        text: "Send";
+                        enabled: App.comment-draft != "";
+                        clicked => { App.send-comment(); }
+                    }
+                }
+            }
+        }
+    }
+}

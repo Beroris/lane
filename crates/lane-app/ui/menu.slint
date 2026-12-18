@@ -1,0 +1,243 @@
+// The app's own menus: drawn in the window like the rest of the interface. The controller fills
+// `Menus` and opens it at a point; `MenuHost`, at the top of the window, draws it and reports
+// the item picked.
+
+import { Theme, Icons } from "theme.slint";
+import { Icon, StatusIcon, PriorityIcon, KindIcon, ProjectTile, ScrollView } from "widgets.slint";
+
+export struct MenuEntry {
+    // What the item does, handed back when it's picked, with `value` for items that share an id.
+    id: string,
+    value: int,
+    title: string,
+    // What is drawn before the title: 0 `icon`, 1 a column state, 2 a priority, 3 a kind of
+    // item, 4 a dot in `colour`, 5 a project's tile. `glyph-value` says which state, priority or kind.
+    glyph: int,
+    glyph-value: int,
+    icon: string,
+    colour: color,
+    // A shortcut that does the same, shown on the right.
+    keys: string,
+    // A separator line rather than an item.
+    line: bool,
+    // A small heading over a group of items.
+    head: bool,
+    danger: bool,
+    // 0 a plain item, 1 can be ticked and isn't, 2 ticked.
+    check: int,
+    // Its tile: the letters on its colour, or its picture when it has one.
+    letters: string,
+    ink: color,
+    picture: image,
+    has-picture: bool,
+}
+
+export global Menus {
+    in-out property <bool> open;
+    in-out property <[MenuEntry]> items;
+    // Where it opens, in window coordinates: its top-left corner.
+    in-out property <length> x;
+    in-out property <length> y;
+    // Stays open when an item is picked, for ticking several.
+    in-out property <bool> sticky;
+
+    // Whether `i` is an item that can be highlighted.
+    public pure function usable(i: int) -> bool {
+        return i >= 0 && i < items.length && !items[i].line && !items[i].head;
+    }
+
+    // The next item that can be highlighted, `dir` (1 or -1) away from `from`, wrapping round.
+    // Unrolled: menus never have more than a few lines or headings in a row.
+    public pure function next-item(from: int, dir: int) -> int {
+        let n = items.length;
+        if n == 0 { return -1; }
+        let a = Math.mod(from + dir + n * 8, n);
+        if self.usable(a) { return a; }
+        let b = Math.mod(from + dir * 2 + n * 8, n);
+        if self.usable(b) { return b; }
+        let c = Math.mod(from + dir * 3 + n * 8, n);
+        if self.usable(c) { return c; }
+        let d = Math.mod(from + dir * 4 + n * 8, n);
+        if self.usable(d) { return d; }
+        return -1;
+    }
+}
+
+component MenuRow inherits Rectangle {
+    in property <MenuEntry> entry;
+    in property <bool> current;
+    callback hovered;
+    callback picked;
+    height: entry.line ? 9px : entry.head ? 26px : 30px;
+    // Wide enough for its words: the panel takes the widest row.
+    preferred-width: entry.line ? 0px : content.preferred-width;
+    accessible-role: list-item;
+    accessible-label: entry.title;
+    accessible-checkable: entry.check != 0;
+    accessible-checked: entry.check == 2;
+    accessible-item-selected: current;
+    accessible-action-default => { picked(); }
+    if root.entry.line: Rectangle {
+        x: -4px;
+        width: parent.width + 8px;
+        height: 1px;
+        background: Theme.divider;
+    }
+    Rectangle {
+        visible: !root.entry.line && !root.entry.head;
+        border-radius: Theme.radius-small;
+        background: root.current ? (ta.pressed ? Theme.hover : Theme.selection) : transparent;
+    }
+    content := HorizontalLayout {
+        visible: !root.entry.line;
+        padding-left: 9px;
+        padding-right: 10px;
+        spacing: 9px;
+        if !root.entry.head: Rectangle {
+            width: 16px;
+            // A tile is wider than the other glyphs and reaches past this cell on both sides, so
+            // every row's title still starts at the same place.
+            if root.entry.glyph == 5: ProjectTile {
+                colour: root.entry.colour;
+                letters: root.entry.letters;
+                ink: root.entry.ink;
+                picture: root.entry.picture;
+                has-picture: root.entry.has-picture;
+            }
+            if root.entry.glyph == 0 && root.entry.icon != "": Icon {
+                d: root.entry.icon;
+                size: 15px;
+                color: root.entry.danger ? Theme.danger : Theme.secondary;
+            }
+            if root.entry.glyph == 1: StatusIcon { kind: root.entry.glyph-value; ground: Theme.panel; }
+            if root.entry.glyph == 2: PriorityIcon { level: root.entry.glyph-value; ground: Theme.panel; }
+            if root.entry.glyph == 3: KindIcon { kind: root.entry.glyph-value; }
+            if root.entry.glyph == 4: Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.tint(root.entry.colour);
+            }
+        }
+        Text {
+            text: root.entry.title;
+            color: root.entry.head ? Theme.tertiary : root.entry.danger ? Theme.danger : Theme.text;
+            font-size: root.entry.head ? Theme.tiny : Theme.body;
+            font-weight: root.entry.head ? 500 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.entry.keys != "": Text {
+            text: root.entry.keys;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+        }
+        if root.entry.check != 0: Rectangle {
+            width: 14px;
+            Icon {
+                visible: root.entry.check == 2;
+                d: Icons.check;
+                size: 14px;
+                weight: 1.9px;
+                color: Theme.text;
+            }
+        }
+    }
+    ta := TouchArea {
+        enabled: !root.entry.line && !root.entry.head;
+        changed has-hover => { if self.has-hover { root.hovered(); } }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.move { root.hovered(); }
+        }
+        clicked => { root.picked(); }
+    }
+}
+
+export component MenuHost inherits Rectangle {
+    // An item was picked: its id and value.
+    callback chosen(string, int);
+    // The menu closed, by a pick or otherwise.
+    callback closed();
+
+    property <int> cur: -1;
+    // Drawn hidden for one frame, then fades in: Slint animates a change to a value it has
+    // already shown, not the first value.
+    property <bool> ready;
+
+    public function close() {
+        Menus.open = false;
+        root.closed();
+    }
+    function pick(i: int) {
+        if !Menus.usable(i) { return; }
+        let id = Menus.items[i].id;
+        let value = Menus.items[i].value;
+        if !Menus.sticky { root.close(); }
+        root.chosen(id, value);
+    }
+
+    // Anywhere outside the menu closes it.
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.close(); }
+        }
+        scroll-event(e) => { root.close(); reject }
+    }
+
+    Timer {
+        interval: 12ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
+
+    panel := Rectangle {
+        property <bool> below: Menus.y + self.height <= root.height - 8px;
+        property <length> slide: root.ready ? 0px : (self.below ? -4px : 4px);
+        width: max(208px, lay.preferred-width);
+        height: min(lay.preferred-height, root.height - 16px);
+        x: clamp(Menus.x, 8px, max(8px, root.width - self.width - 8px));
+        // Below the point when there's room, otherwise above it.
+        y: (self.below ? Menus.y : max(8px, Menus.y - self.height)) + self.slide;
+        opacity: root.ready ? 1 : 0;
+        border-radius: Theme.radius;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.panel-edge;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow;
+        accessible-role: list;
+        animate opacity, slide { duration: Theme.quick; easing: ease-out; }
+        // Clicks between the items stay in the menu.
+        TouchArea { }
+        sv := ScrollView {
+            content-width: self.visible-width;
+            content-height: lay.preferred-height;
+            lay := VerticalLayout {
+                width: sv.visible-width;
+                padding: 4px;
+                spacing: 0px;
+                for e[i] in Menus.items: MenuRow {
+                    entry: e;
+                    current: i == root.cur;
+                    hovered => { root.cur = i; }
+                    picked => { root.pick(i); }
+                }
+            }
+        }
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.close(); return accept; }
+            if e.text == Key.DownArrow { root.cur = Menus.next-item(root.cur, 1); return accept; }
+            if e.text == Key.UpArrow { root.cur = Menus.next-item(root.cur < 0 ? 0 : root.cur, -1); return accept; }
+            if e.text == Key.Return || e.text == " " { root.pick(root.cur); return accept; }
+            // Anything else (Tab, a letter) is swallowed while the menu is open.
+            accept
+        }
+    }
+    init => { fs.focus(); }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "lane-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lane's data: projects, work items, labels and modules in one SQLite file. Platform-neutral."
+
+[dependencies]
+rusqlite.workspace = true
+chrono.workspace = true
+image.workspace = true
+resvg.workspace = true
+flate2.workspace = true

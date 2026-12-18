@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+members = ["crates/lane-core", "crates/lane-mcp", "crates/lane-app", "platforms/windows"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+lane-core = { path = "crates/lane-core" }
+lane-mcp = { path = "crates/lane-mcp" }
+lane-app = { path = "crates/lane-app" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Project icons: the few formats people keep icons in, and SVG without its text and font support.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "bmp"] }
+resvg = { version = "0.50", default-features = false }
+# Gzipped SVG is unpacked here, with a limit, instead of by resvg, which has none. Already part of
+# the build: the PNG reader uses it.
+flate2 = "1"
+# The software renderer is the default: for an app that is mostly text and flat fills it uses a
+# few MB where an OpenGL driver can add 100+ MB.
+slint = { version = "=1.18.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-software",
+    "accessibility",
+    "raw-window-handle-06",
+] }
+slint-build = "=1.18.1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+# Nothing in Lane catches a panic, so one ends the program either way. Not unwinding leaves the
+# unwind tables and clean-up code out of the exe: about 4 MB of it.
+panic = "abort"
+
+# The interface's generated code is most of the exe and no line of it runs often, so it is built
+# for size (3.5 MB less). The renderer, text shaping and Slint itself stay at full speed.
+[profile.release.package.lane-app]
+opt-level = "s"
+
+[profile.dev]
+opt-level = 1
+
+# Text shaping and the software rasteriser are far too slow unoptimised.
+[profile.dev.package."*"]
+opt-level = 3

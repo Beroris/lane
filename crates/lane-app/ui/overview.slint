@@ -1,0 +1,231 @@
+import { Theme, Icons } from "theme.slint";
+import { App, ActivityRow } from "state.slint";
+import { Icon, Button, StatusIcon, ScrollView, Avatar } from "widgets.slint";
+import { PageHeader } from "header.slint";
+
+component Panel inherits Rectangle {
+    in property <string> title;
+    border-radius: Theme.radius;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.card-edge;
+    VerticalLayout {
+        padding: 16px;
+        padding-top: 14px;
+        spacing: 12px;
+        Text {
+            text: root.title;
+            color: Theme.secondary;
+            font-size: Theme.small;
+            font-weight: 500;
+        }
+        @children
+    }
+}
+
+component ActivityLine inherits Rectangle {
+    in property <ActivityRow> entry;
+    height: 34px;
+    border-radius: Theme.radius-small;
+    background: ta.has-hover && entry.item-id >= 0 ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Avatar { initial: root.entry.initial; you: root.entry.you; size: 20px; }
+        Text {
+            text: root.entry.actor + " " + root.entry.text;
+            color: Theme.secondary;
+            font-size: Theme.body;
+            overflow: elide;
+        }
+        if root.entry.key != "": Text {
+            text: root.entry.key;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+        }
+        Text {
+            text: root.entry.title;
+            color: Theme.text;
+            font-size: Theme.body;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.entry.when;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.entry.item-id >= 0;
+        mouse-cursor: pointer;
+        clicked => { App.open-item(root.entry.item-id); }
+    }
+}
+
+export component OverviewPage inherits Rectangle {
+    VerticalLayout {
+        PageHeader {
+            title: "Overview";
+            Button {
+                text: "New item";
+                icon: Icons.plus;
+                kind: 1;
+                keys: "C";
+                clicked => { App.new-item(-1); }
+            }
+        }
+        sv := ScrollView {
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                // A comfortable measure on wide windows, centred.
+                x: max(0px, (sv.visible-width - self.width) / 2);
+                width: min(sv.visible-width, 920px);
+                padding: 24px;
+                padding-top: 22px;
+                spacing: 14px;
+                alignment: start;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: App.project-name;
+                        color: Theme.text;
+                        font-size: Theme.title;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: App.project-description == "" ? "Everything in " + App.project-key + " at a glance." : App.project-description;
+                        color: Theme.secondary;
+                        font-size: Theme.body;
+                        wrap: word-wrap;
+                    }
+                }
+                Rectangle { height: 2px; }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    for s in App.stats: Rectangle {
+                        height: 78px;
+                        // All the same width, whatever their words.
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        min-width: 0px;
+                        border-radius: Theme.radius;
+                        background: Theme.card;
+                        border-width: 1px;
+                        border-color: Theme.card-edge;
+                        VerticalLayout {
+                            padding: 14px;
+                            padding-top: 12px;
+                            spacing: 2px;
+                            alignment: start;
+                            Text {
+                                text: s.label;
+                                color: Theme.tertiary;
+                                font-size: Theme.small;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: s.value;
+                                color: s.tone == 1 ? Theme.warning : s.tone == 2 ? Theme.danger : s.tone == 3 ? Theme.good : Theme.text;
+                                font-size: Theme.figure;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+                }
+
+                Panel {
+                    title: "Where things stand";
+                    if App.total == 0: Text {
+                        text: "Nothing here yet. Press C to add the first item.";
+                        color: Theme.tertiary;
+                        font-size: Theme.body;
+                    }
+                    if App.total > 0: HorizontalLayout {
+                        height: 8px;
+                        spacing: 2px;
+                        for seg in App.segments: Rectangle {
+                            horizontal-stretch: seg.share;
+                            min-width: 4px;
+                            preferred-width: 0px;
+                            border-radius: 3px;
+                            background: Theme.status(seg.kind);
+                            opacity: seg.kind == 0 || seg.kind == 5 ? 0.45 : seg.kind == 1 ? 0.55 : 1;
+                        }
+                    }
+                    if App.total > 0: HorizontalLayout {
+                        spacing: 18px;
+                        alignment: start;
+                        for seg in App.segments: HorizontalLayout {
+                            spacing: 7px;
+                            height: 20px;
+                            StatusIcon { kind: seg.kind; ground: Theme.card; y: (parent.height - self.height) / 2; }
+                            Text { text: seg.name; color: Theme.secondary; font-size: Theme.small; vertical-alignment: center; }
+                            Text { text: seg.count; color: Theme.text; font-size: Theme.small; font-weight: 600; vertical-alignment: center; }
+                        }
+                    }
+                }
+
+                if App.module-progress.length > 0: Panel {
+                    title: "Modules";
+                    VerticalLayout {
+                        spacing: 10px;
+                        for m in App.module-progress: HorizontalLayout {
+                            spacing: 12px;
+                            height: 20px;
+                            Text {
+                                text: m.name;
+                                color: Theme.text;
+                                font-size: Theme.body;
+                                width: 180px;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                Rectangle {
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: Theme.raised;
+                                    Rectangle {
+                                        x: 0;
+                                        width: m.total == 0 ? 0px : parent.width * m.done / m.total;
+                                        border-radius: 3px;
+                                        background: Theme.accent;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: m.done + " of " + m.total;
+                                color: Theme.tertiary;
+                                font-size: Theme.small;
+                                width: 64px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Panel {
+                    title: "Recent activity";
+                    if App.activity.length == 0: Text {
+                        text: "Changes to items show up here, whoever makes them.";
+                        color: Theme.tertiary;
+                        font-size: Theme.body;
+                    }
+                    if App.activity.length > 0: VerticalLayout {
+                        for a in App.activity: ActivityLine { entry: a; }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,125 @@
+import { Theme, Icons } from "theme.slint";
+import { App, CardData, ColumnData } from "state.slint";
+import { Icon, IconButton, StatusIcon, PriorityIcon, KindIcon, LabelChip, ScrollView } from "widgets.slint";
+import { PageHeader, FilterBar, ItemActions } from "header.slint";
+
+component ListRow inherits Rectangle {
+    in property <CardData> card;
+    height: 36px;
+    border-radius: Theme.radius-small;
+    background: App.open-id == card.id ? Theme.selection : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: card.key + " " + card.title;
+    accessible-action-default => { App.open-item(card.id); }
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        PriorityIcon { level: root.card.priority; ground: Theme.page; }
+        KindIcon { kind: root.card.kind; }
+        Text {
+            text: root.card.key;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+            width: 62px;
+            overflow: elide;
+        }
+        Text {
+            text: root.card.title;
+            color: root.card.closed ? Theme.secondary : Theme.text;
+            font-size: Theme.body;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 80px;
+        }
+        for chip in root.card.labels: LabelChip { chip: chip; }
+        if root.card.more-labels > 0: Text {
+            text: "+" + root.card.more-labels;
+            color: Theme.tertiary;
+            font-size: Theme.tiny;
+        }
+        if root.card.module != "": Text {
+            text: root.card.module;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+            max-width: 140px;
+            overflow: elide;
+        }
+        Text {
+            text: root.card.due;
+            color: root.card.closed ? Theme.tertiary : root.card.due-state == 3 ? Theme.danger : root.card.due-state == 2 ? Theme.warning : Theme.tertiary;
+            font-size: Theme.small;
+            width: 78px;
+            horizontal-alignment: right;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                App.card-menu(root.card.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => { App.open-item(root.card.id); }
+    }
+}
+
+component Group inherits VerticalLayout {
+    in property <ColumnData> column;
+    spacing: 1px;
+    Rectangle {
+        height: 38px;
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 6px;
+            spacing: 9px;
+            cross-axis-alignment: center;
+            StatusIcon { kind: root.column.kind; }
+            Text {
+                text: root.column.name;
+                color: Theme.text;
+                font-size: Theme.body;
+                font-weight: 600;
+            }
+            Text {
+                text: root.column.cards.length;
+                color: Theme.tertiary;
+                font-size: Theme.small;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if !App.showing-archive: IconButton {
+                icon: Icons.plus;
+                tip: "New item here";
+                size: 26px;
+                glyph: 14px;
+                clicked => { App.new-item(root.column.id); }
+            }
+        }
+    }
+    for card in root.column.cards: ListRow { card: card; }
+    Rectangle { height: 10px; }
+}
+
+export component ListPage inherits Rectangle {
+    VerticalLayout {
+        PageHeader {
+            title: App.showing-archive ? "Archive" : "List";
+            note: App.filter-text != "" ? "" : App.total == 1 ? "1 item" : App.total + " items";
+            ItemActions { }
+        }
+        if App.filter-text != "": FilterBar { }
+        sv := ScrollView {
+            content-width: self.visible-width;
+            content-height: groups.preferred-height;
+            groups := VerticalLayout {
+                width: sv.visible-width;
+                padding: 10px;
+                padding-top: 4px;
+                alignment: start;
+                for column in App.columns: Group { column: column; }
+            }
+        }
+    }
+}

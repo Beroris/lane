@@ -1,0 +1,524 @@
+// Small building blocks, drawn to the app's own look rather than any stock style.
+
+import { Theme, Icons } from "theme.slint";
+import { Chip } from "state.slint";
+
+export component Icon inherits Path {
+    in property <string> d;
+    in property <color> color: Theme.text;
+    in property <length> size: 16px;
+    in property <length> weight: 1.6px;
+    width: size;
+    height: size;
+    commands: d;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: color;
+    stroke-width: weight;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+}
+
+// A solid shape on the same 24-unit grid.
+export component Shape inherits Path {
+    in property <string> d;
+    in property <color> color: Theme.text;
+    in property <length> size: 16px;
+    width: size;
+    height: size;
+    commands: d;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: color;
+    stroke-width: 0px;
+}
+
+export component FocusRing inherits Rectangle {
+    in property <bool> show;
+    border-width: show ? 2px : 0px;
+    border-color: Theme.accent;
+    background: transparent;
+}
+
+// What a column means: 0 backlog (dashed ring), 1 to do (ring), 2 in progress (half), 3 in
+// review (three quarters), 4 done (tick), 5 cancelled (cross).
+export component StatusIcon inherits Rectangle {
+    in property <int> kind;
+    in property <length> size: 14px;
+    // The surface behind it, which the tick and cross are cut out of.
+    in property <color> ground: Theme.page;
+    property <color> ink: Theme.status(kind);
+    width: size;
+    height: size;
+    if root.kind == 0: Icon { d: Icons.ring-dashed; color: root.ink; size: root.size; weight: 1.6px; }
+    if root.kind >= 1 && root.kind <= 3: Icon { d: Icons.ring; color: root.ink; size: root.size; weight: 1.6px; }
+    if root.kind == 2: Shape { d: Icons.half; color: root.ink; size: root.size; }
+    if root.kind == 3: Shape { d: Icons.three-quarters; color: root.ink; size: root.size; }
+    if root.kind >= 4: Shape { d: Icons.disc; color: root.ink; size: root.size; }
+    if root.kind == 4: Icon { d: Icons.tick; color: root.ground; size: root.size; weight: 1.8px; }
+    if root.kind == 5: Icon { d: Icons.cross; color: root.ground; size: root.size; weight: 1.8px; }
+}
+
+// Priority as signal bars: 0 none (three dots), 1 urgent (a filled square), 2 high, 3 medium, 4 low.
+export component PriorityIcon inherits Rectangle {
+    in property <int> level;
+    in property <length> size: 14px;
+    in property <color> ground: Theme.card;
+    property <int> bars: level == 2 ? 3 : level == 3 ? 2 : level == 4 ? 1 : 0;
+    property <length> u: size / 14;
+    width: size;
+    height: size;
+    if root.level == 0: Icon { d: "M5 12h1 M11.5 12h1 M18 12h1"; color: Theme.faint; size: root.size; weight: 2px; }
+    if root.level == 1: Rectangle {
+        x: root.u;
+        y: root.u;
+        width: root.u * 12;
+        height: root.u * 12;
+        border-radius: root.u * 3;
+        background: Theme.danger;
+        Icon { d: "M12 7v6.2 M12 16.6v.3"; color: root.ground; size: root.size; weight: 2px; }
+    }
+    if root.level >= 2: Rectangle {
+        for n in 3: Rectangle {
+            x: root.u * (1 + n * 4.5);
+            y: root.u * (9.5 - n * 3);
+            width: root.u * 3;
+            height: root.u * (3.5 + n * 3);
+            border-radius: root.u;
+            background: n < root.bars ? Theme.secondary : Theme.faint.with-alpha(0.45);
+        }
+    }
+}
+
+// 0 task, 1 bug, 2 feature.
+export component KindIcon inherits Icon {
+    in property <int> kind;
+    d: kind == 1 ? Icons.bug : kind == 2 ? Icons.feature : Icons.task;
+    color: kind == 1 ? Theme.danger : kind == 2 ? Theme.accent : Theme.tertiary;
+    size: 14px;
+    weight: 1.5px;
+}
+
+// A label on a card: its colour as a dot, then its name.
+export component LabelChip inherits Rectangle {
+    in property <Chip> chip;
+    height: 20px;
+    width: lay.preferred-width;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.card-edge;
+    lay := HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 8px;
+        spacing: 5px;
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: Theme.tint(root.chip.colour);
+        }
+        Text {
+            text: root.chip.text;
+            color: Theme.secondary;
+            font-size: Theme.tiny;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A small fact on a card: an icon and a word or number.
+export component MetaChip inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <color> ink: Theme.tertiary;
+    in property <bool> framed: false;
+    height: 20px;
+    width: lay.preferred-width;
+    border-radius: 10px;
+    border-width: framed ? 1px : 0px;
+    border-color: Theme.card-edge;
+    lay := HorizontalLayout {
+        padding-left: root.framed ? 7px : 0px;
+        padding-right: root.framed ? 8px : 0px;
+        spacing: 4px;
+        Icon {
+            d: root.icon;
+            color: root.ink;
+            size: 12px;
+            weight: 1.5px;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-size: Theme.tiny;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// kind: 0 normal, 1 primary (accent), 2 danger, 3 quiet (no fill until hovered)
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> keys;
+    in property <int> kind: 0;
+    in property <bool> enabled: true;
+    callback clicked;
+    forward-focus: fs;
+    property <bool> keyed;
+    height: 30px;
+    min-width: lay.preferred-width;
+    // As wide as its words, unless whoever places it says otherwise.
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-small;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { clicked(); } }
+    property <color> fill: kind == 1 ? Theme.accent : kind == 2 ? Theme.danger : kind == 3 ? transparent : Theme.raised;
+    property <color> ink: kind == 1 ? Theme.on-accent : kind == 2 ? (Theme.dark ? #1a0505 : #ffffff) : Theme.text;
+    background: kind == 3 ? (ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent) : kind == 0 ? (ta.pressed ? Theme.raised : ta.has-hover ? Theme.raised-hover : fill) : fill.with-alpha(ta.pressed ? 0.8 : ta.has-hover ? 0.9 : 1);
+    border-width: kind == 0 ? 1px : 0px;
+    border-color: Theme.edge;
+    opacity: enabled ? 1 : 0.45;
+    animate background { duration: Theme.quick; }
+    lay := HorizontalLayout {
+        padding-left: text == "" ? 7px : 11px;
+        padding-right: text == "" ? 7px : 12px;
+        spacing: 6px;
+        alignment: center;
+        if icon != "": Icon {
+            d: icon;
+            color: root.kind == 3 ? Theme.secondary : ink;
+            size: 15px;
+            y: (parent.height - self.height) / 2;
+        }
+        if text != "": Text {
+            text: root.text;
+            color: ink;
+            font-size: Theme.body;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+        if keys != "": Text {
+            text: root.keys;
+            color: ink.with-alpha(0.55);
+            font-size: Theme.tiny;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        // The touch area takes clicks; a focus scope on top would swallow the first one to take focus.
+        focus-on-click: false;
+        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; }
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius; }
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    in property <color> ink: Theme.tertiary;
+    in property <length> size: 28px;
+    in property <length> glyph: 15px;
+    callback clicked;
+    // Where the button is in the window, for opening a menu under it.
+    out property <length> left: self.absolute-position.x;
+    out property <length> bottom: self.absolute-position.y + self.height;
+    width: size;
+    height: size;
+    border-radius: Theme.radius-small;
+    accessible-role: button;
+    accessible-label: tip;
+    accessible-action-default => { if enabled { clicked(); } }
+    background: active ? Theme.selection : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    opacity: enabled ? 1 : 0.4;
+    animate background { duration: Theme.quick; }
+    Icon {
+        d: icon;
+        color: active || ta.has-hover ? Theme.text : root.ink;
+        size: root.glyph;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if tip != "": Tooltip {
+        Rectangle {
+            background: Theme.panel;
+            border-radius: Theme.radius-small;
+            border-width: 1px;
+            border-color: Theme.panel-edge;
+            HorizontalLayout {
+                padding: 6px;
+                padding-left: 8px;
+                padding-right: 8px;
+                Text { text: root.tip; color: Theme.text; font-size: Theme.small; }
+            }
+        }
+    }
+}
+
+export component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> selected;
+    callback changed(int);
+    height: 30px;
+    border-radius: Theme.radius-small;
+    background: Theme.raised;
+    min-width: lay.preferred-width;
+    lay := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for o[i] in root.options: Rectangle {
+            border-radius: 4px;
+            background: i == root.selected ? (Theme.dark ? #343434 : #ffffff) : ota.has-hover ? Theme.hover : transparent;
+            border-width: i == root.selected ? 1px : 0px;
+            border-color: Theme.edge;
+            accessible-role: tab;
+            accessible-label: o;
+            accessible-item-selected: i == root.selected;
+            accessible-action-default => { root.selected = i; root.changed(i); }
+            animate background { duration: Theme.quick; }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                Text {
+                    text: o;
+                    color: i == root.selected ? Theme.text : Theme.secondary;
+                    font-size: Theme.small;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+            ota := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.selected = i; root.changed(i); }
+            }
+        }
+    }
+}
+
+// A line of text to type into, with a hint while it is empty.
+export component Field inherits Rectangle {
+    in-out property <string> text;
+    in property <string> hint;
+    callback accepted();
+    callback escaped();
+    callback edited(string);
+    out property <bool> focused: input.has-focus;
+    public function focus-me() { input.focus(); }
+    public function select-all() { input.select-all(); }
+    forward-focus: input;
+    height: 32px;
+    border-radius: Theme.radius-small;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : fta.has-hover ? Theme.edge : transparent;
+    animate border-color { duration: Theme.quick; }
+    fta := TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Rectangle {
+            input := TextInput {
+                text <=> root.text;
+                color: Theme.text;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent-fill;
+                selection-foreground-color: Theme.text;
+                accessible-label: root.hint;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { root.escaped(); return accept; }
+                    reject
+                }
+            }
+            if root.text == "": Text {
+                text: root.hint;
+                color: Theme.tertiary;
+                font-size: Theme.body;
+                vertical-alignment: center;
+                x: 0;
+                width: parent.width;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// A project's mark, 20px square: its picture, or its letters in its colour on a tint of it.
+export component ProjectTile inherits Rectangle {
+    in property <color> colour;
+    in property <string> letters;
+    in property <color> ink;
+    in property <image> picture;
+    in property <bool> has-picture;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: has-picture ? transparent : colour;
+    if !root.has-picture: Text {
+        text: root.letters;
+        color: root.ink;
+        // Two letters are set smaller and closer so they sit inside the tile like one.
+        font-size: root.letters.character-count > 1 ? 9px : 11px;
+        letter-spacing: root.letters.character-count > 1 ? -0.2px : 0px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.has-picture: Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: contain;
+    }
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.divider;
+}
+
+component ScrollBar inherits Rectangle {
+    in property <bool> horizontal;
+    // How far the content can move (content size minus the visible size). Nothing to scroll at 0.
+    in property <length> maximum;
+    in property <length> page-size;
+    // The Flickable's content-x or content-y: 0 at the start, -maximum at the end.
+    in-out property <length> value;
+
+    property <bool> active: ta.has-hover || ta.pressed;
+    property <length> track: (horizontal ? self.width : self.height) - 4px;
+    property <length> thumb-len: max(32px, track * page-size / max(1px, maximum + page-size));
+    property <length> thumb-pos: 2px + (track - thumb-len) * clamp(-value / max(1px, maximum), 0, 1);
+    property <length> thick: active ? 7px : 4px;
+    animate thick { duration: Theme.quick; easing: ease-out; }
+
+    visible: maximum > 0.5px;
+    border-radius: 6px;
+
+    Rectangle {
+        x: root.horizontal ? root.thumb-pos : parent.width - root.thick - 2px;
+        y: root.horizontal ? parent.height - root.thick - 2px : root.thumb-pos;
+        width: root.horizontal ? root.thumb-len : root.thick;
+        height: root.horizontal ? root.thick : root.thumb-len;
+        border-radius: root.thick / 2;
+        background: Theme.text.with-alpha(ta.pressed ? 0.4 : root.active ? 0.3 : 0.14);
+        animate background { duration: Theme.quick; }
+    }
+
+    ta := TouchArea {
+        property <length> start-value;
+        property <length> start-pos;
+        function at() -> length { return root.horizontal ? self.mouse-x : self.mouse-y; }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                // A click on the track, not the thumb, moves a page toward the pointer.
+                if self.at() < root.thumb-pos {
+                    root.value = min(0px, root.value + root.page-size);
+                } else if self.at() > root.thumb-pos + root.thumb-len {
+                    root.value = max(-root.maximum, root.value - root.page-size);
+                }
+                self.start-value = -root.value;
+                self.start-pos = self.at();
+            }
+        }
+        moved => {
+            if self.pressed && root.maximum > 0 {
+                root.value = -clamp(self.start-value + (self.at() - self.start-pos) * root.maximum / max(1px, root.track - root.thumb-len), 0px, root.maximum);
+            }
+        }
+    }
+}
+
+// A scrolling area with thin bars that float over the content and widen under the pointer.
+// Dragging with the mouse doesn't pan it, so cards inside can be dragged; the wheel, the bars
+// and touch do.
+export component ScrollView inherits Rectangle {
+    out property <length> visible-width <=> flick.width;
+    out property <length> visible-height <=> flick.height;
+    in-out property <length> content-width <=> flick.content-width;
+    in-out property <length> content-height <=> flick.content-height;
+    in-out property <length> content-x <=> flick.content-x;
+    in-out property <length> content-y <=> flick.content-y;
+    min-width: 40px;
+    min-height: 40px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    preferred-width: 100%;
+    preferred-height: 100%;
+
+    flick := Flickable {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        mouse-drag-pan-enabled: false;
+        @children
+    }
+    ScrollBar {
+        horizontal: false;
+        x: parent.width - self.width;
+        y: 0;
+        width: 12px;
+        height: parent.height;
+        maximum: flick.content-height - flick.height;
+        page-size: flick.height;
+        value <=> flick.content-y;
+    }
+    ScrollBar {
+        horizontal: true;
+        x: 0;
+        y: parent.height - self.height;
+        width: parent.width;
+        height: 12px;
+        maximum: flick.content-width - flick.width;
+        page-size: flick.width;
+        value <=> flick.content-x;
+    }
+}
+
+// A letter in a circle for whoever did something: the user, or an agent.
+export component Avatar inherits Rectangle {
+    in property <string> initial;
+    in property <bool> you;
+    in property <length> size: 20px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: you ? Theme.raised-hover : Theme.accent-fill;
+    Text {
+        text: root.initial;
+        color: root.you ? Theme.secondary : Theme.accent;
+        font-size: root.size * 0.5;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}

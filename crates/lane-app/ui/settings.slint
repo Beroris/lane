@@ -1,0 +1,194 @@
+import { Theme, Icons } from "theme.slint";
+import { App } from "state.slint";
+import { Icon, IconButton, Button, Segmented, Divider, ScrollView } from "widgets.slint";
+import { PageHeader } from "header.slint";
+
+component Section inherits VerticalLayout {
+    in property <string> title;
+    in property <string> about;
+    spacing: 10px;
+    VerticalLayout {
+        spacing: 3px;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: Theme.heading;
+            font-weight: 600;
+        }
+        if root.about != "": Text {
+            text: root.about;
+            color: Theme.secondary;
+            font-size: Theme.body;
+            wrap: word-wrap;
+        }
+    }
+    Rectangle {
+        border-radius: Theme.radius;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-edge;
+        VerticalLayout {
+            padding: 4px;
+            padding-left: 16px;
+            padding-right: 16px;
+            @children
+        }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> last;
+    min-height: 54px;
+    HorizontalLayout {
+        spacing: 16px;
+        cross-axis-alignment: center;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.body;
+                overflow: elide;
+            }
+            if root.note != "": Text {
+                text: root.note;
+                color: Theme.tertiary;
+                font-size: Theme.small;
+                overflow: elide;
+            }
+        }
+        @children
+    }
+    if !root.last: Divider { y: parent.height - 1px; }
+}
+
+// Text to paste somewhere else, with a button that copies it.
+component CodeBox inherits Rectangle {
+    in property <string> text;
+    callback copy();
+    min-height: lay.preferred-height;
+    border-radius: Theme.radius-small;
+    background: Theme.raised;
+    lay := HorizontalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 8px;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-family: "Cascadia Mono";
+            font-size: Theme.small;
+            wrap: char-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: start;
+            IconButton {
+                icon: Icons.copy;
+                tip: "Copy";
+                clicked => { root.copy(); }
+            }
+        }
+    }
+}
+
+export component SettingsPage inherits Rectangle {
+    VerticalLayout {
+        PageHeader { title: "Settings"; }
+        sv := ScrollView {
+            content-width: self.visible-width;
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                x: max(0px, (sv.visible-width - self.width) / 2);
+                width: min(sv.visible-width, 760px);
+                padding: 24px;
+                padding-top: 22px;
+                spacing: 26px;
+                alignment: start;
+
+                Section {
+                    title: "Appearance";
+                    Row {
+                        title: "Theme";
+                        note: "The accent is the open project's colour.";
+                        last: true;
+                        Segmented {
+                            options: ["System", "Dark", "Light"];
+                            selected <=> App.theme-mode;
+                            changed(i) => { App.set-theme(i); }
+                        }
+                    }
+                }
+
+                Section {
+                    title: "Agents";
+                    about: "Lane has an MCP server built in, so Claude Code, Codex and other agents can read the board, add items, move them and leave comments. What they change shows here within a second, with their name in the item's history.";
+                    VerticalLayout {
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: "Claude Code: run this once";
+                            color: Theme.secondary;
+                            font-size: Theme.small;
+                        }
+                        CodeBox {
+                            text: App.mcp-command;
+                            copy => { App.copy("command"); }
+                        }
+                        Rectangle { height: 4px; }
+                        Text {
+                            text: "Anything else: add this server to its MCP settings";
+                            color: Theme.secondary;
+                            font-size: Theme.small;
+                        }
+                        CodeBox {
+                            text: App.mcp-json;
+                            copy => { App.copy("json"); }
+                        }
+                        Text {
+                            text: "Agents can archive and restore items but can't delete them, and can only use labels and modules that exist or that they create on purpose.";
+                            color: Theme.tertiary;
+                            font-size: Theme.small;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Section {
+                    title: "Data";
+                    Row {
+                        title: "Everything is kept in one file on this PC";
+                        note: App.data-path;
+                        last: true;
+                        Button {
+                            text: "Copy path";
+                            kind: 3;
+                            clicked => { App.copy("path"); }
+                        }
+                        Button {
+                            text: "Open folder";
+                            icon: Icons.folder;
+                            clicked => { App.open-data-folder(); }
+                        }
+                    }
+                }
+
+                Section {
+                    title: "About";
+                    Row {
+                        title: "Lane " + App.version;
+                        note: "Free software under the GNU General Public License, version 3.";
+                        last: true;
+                    }
+                }
+            }
+        }
+    }
+}

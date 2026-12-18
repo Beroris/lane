@@ -1,0 +1,310 @@
+import { Theme, Icons } from "theme.slint";
+import { App, Drag, CardData, ColumnData } from "state.slint";
+import { Icon, IconButton, StatusIcon, PriorityIcon, KindIcon, LabelChip, MetaChip, ScrollView } from "widgets.slint";
+import { PageHeader, FilterBar, ItemActions } from "header.slint";
+
+// How an item looks on the board. Only the look: the board adds the clicking and dragging.
+export component CardFace inherits Rectangle {
+    in property <CardData> card;
+    in property <bool> hovered;
+    // Open in the item panel.
+    in property <bool> open;
+    // Being carried by the pointer.
+    in property <bool> lifted;
+    property <bool> has-meta: card.labels.length > 0 || card.more-labels > 0 || card.module != "" || card.due != "" || card.comments > 0;
+    border-radius: Theme.radius;
+    background: hovered || lifted ? Theme.card-hover : Theme.card;
+    border-width: 1px;
+    border-color: open ? Theme.tertiary : hovered || lifted ? Theme.card-edge-hover : Theme.card-edge;
+    animate background, border-color { duration: Theme.quick; }
+    VerticalLayout {
+        padding: 12px;
+        padding-top: 10px;
+        padding-bottom: 11px;
+        spacing: 7px;
+        HorizontalLayout {
+            spacing: 6px;
+            height: 16px;
+            KindIcon { kind: root.card.kind; y: 1px; }
+            Text {
+                text: root.card.key;
+                color: Theme.tertiary;
+                font-size: Theme.tiny;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if root.card.priority != 0: PriorityIcon { level: root.card.priority; y: 1px; ground: root.background; }
+        }
+        Text {
+            text: root.card.title;
+            color: root.card.closed ? Theme.secondary : Theme.text;
+            font-size: Theme.body;
+            wrap: word-wrap;
+        }
+        if root.has-meta: HorizontalLayout {
+            alignment: start;
+            spacing: 5px;
+            for chip in root.card.labels: LabelChip { chip: chip; }
+            if root.card.more-labels > 0: Text {
+                text: "+" + root.card.more-labels;
+                color: Theme.tertiary;
+                font-size: Theme.tiny;
+                height: 20px;
+                vertical-alignment: center;
+            }
+            if root.card.module != "": MetaChip {
+                icon: Icons.module;
+                text: root.card.module;
+                framed: true;
+            }
+            if root.card.due != "": MetaChip {
+                icon: Icons.calendar;
+                text: root.card.due;
+                framed: true;
+                ink: root.card.closed ? Theme.tertiary : root.card.due-state == 3 ? Theme.danger : root.card.due-state == 2 ? Theme.warning : Theme.tertiary;
+            }
+            if root.card.comments > 0: MetaChip {
+                icon: Icons.comment;
+                text: root.card.comments;
+            }
+        }
+    }
+    @children
+}
+
+// Where a carried card will land.
+component DropLine inherits Rectangle {
+    x: 3px;
+    height: 2px;
+    border-radius: 1px;
+    background: Theme.accent;
+}
+
+component Column inherits Rectangle {
+    in property <ColumnData> column;
+    // Columns touch for dropping: each takes half the gap on either side.
+    property <bool> over: Drag.active && Drag.x >= self.absolute-position.x - 6px && Drag.x < self.absolute-position.x + self.width + 6px;
+    // The pointer is past the last card: the carried card goes to the end.
+    property <bool> below: over && Drag.y >= tail.absolute-position.y;
+    property <bool> at-end: Drag.active && Drag.column == column.id && (Drag.slot-column != column.id || Drag.slot == -1);
+    changed over => {
+        if over {
+            Drag.column = column.id;
+        } else if Drag.column == column.id {
+            Drag.column = -1;
+        }
+    }
+    changed below => {
+        if below {
+            Drag.slot-column = column.id;
+            Drag.slot = -1;
+        }
+    }
+    width: 296px;
+    border-radius: Theme.radius;
+    background: over ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
+
+    VerticalLayout {
+        head := Rectangle {
+            height: 40px;
+            hta := TouchArea {
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                        App.column-menu(root.column.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
+                spacing: 8px;
+                StatusIcon { kind: root.column.kind; y: (parent.height - self.height) / 2; }
+                Text {
+                    text: root.column.name;
+                    color: Theme.text;
+                    font-size: Theme.body;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.column.cards.length;
+                    color: Theme.tertiary;
+                    font-size: Theme.small;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                more := IconButton {
+                    icon: Icons.more;
+                    tip: "Column options";
+                    size: 26px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { App.column-menu(root.column.id, self.left, self.bottom + 4px); }
+                }
+                IconButton {
+                    icon: Icons.plus;
+                    tip: "New item here";
+                    size: 26px;
+                    glyph: 14px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { App.new-item(root.column.id); }
+                }
+            }
+        }
+        sv := ScrollView {
+            content-width: self.visible-width;
+            content-height: stack.preferred-height;
+            stack := VerticalLayout {
+                width: sv.visible-width;
+                padding-left: 6px;
+                padding-right: 6px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                alignment: start;
+                for card[i] in root.column.cards: item := CardFace {
+                    // The card after this one, which a card dropped on the lower half goes before.
+                    property <int> next: i + 1 < root.column.cards.length ? root.column.cards[i + 1].id : -1;
+                    property <length> top: self.absolute-position.y;
+                    // 1 the pointer is over the upper half, 2 the lower half. The halves reach
+                    // into the gaps between cards, and the first card's reaches up to the heading.
+                    property <int> zone: !root.over ? 0 : (i == 0 || Drag.y >= top - 4px) && Drag.y < top + self.height / 2 ? 1 : Drag.y >= top + self.height / 2 && Drag.y < top + self.height + 4px ? 2 : 0;
+                    changed zone => {
+                        if zone == 1 {
+                            Drag.slot-column = root.column.id;
+                            Drag.slot = card.id;
+                        } else if zone == 2 {
+                            Drag.slot-column = root.column.id;
+                            Drag.slot = next;
+                        }
+                    }
+                    card: card;
+                    hovered: ta.has-hover && !Drag.active;
+                    open: App.open-id == card.id;
+                    opacity: Drag.active && Drag.card.id == card.id ? 0.35 : 1;
+                    accessible-role: button;
+                    accessible-label: card.key + " " + card.title;
+                    accessible-action-default => { App.open-item(card.id); }
+
+                    if Drag.active && Drag.slot-column == root.column.id && Drag.slot == card.id && Drag.card.id != card.id: DropLine { y: -5px; width: parent.width - 6px; }
+
+                    ta := TouchArea {
+                        // Set once the press turns into a drag, so letting go doesn't also open the item.
+                        property <bool> dragged;
+                        mouse-cursor: pointer;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                self.dragged = false;
+                            }
+                            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && !Drag.active {
+                                App.card-menu(card.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                            if Drag.active && Drag.card.id == card.id && ((e.kind == PointerEventKind.up && e.button == PointerEventButton.left) || e.kind == PointerEventKind.cancel) {
+                                if e.kind == PointerEventKind.up && Drag.column != -1 {
+                                    App.drop-item(card.id, Drag.column, Drag.slot-column == Drag.column ? Drag.slot : -1);
+                                }
+                                Drag.active = false;
+                                Drag.column = -1;
+                                Drag.slot-column = -1;
+                                Drag.slot = -1;
+                            }
+                        }
+                        moved => {
+                            if self.pressed && !Drag.active && !card.archived && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
+                                self.dragged = true;
+                                Drag.card = card;
+                                Drag.grab-x = self.pressed-x;
+                                Drag.grab-y = self.pressed-y;
+                                Drag.width = item.width;
+                                Drag.slot-column = -1;
+                                Drag.slot = -1;
+                                Drag.x = self.absolute-position.x + self.mouse-x;
+                                Drag.y = self.absolute-position.y + self.mouse-y;
+                                Drag.active = true;
+                            }
+                            if Drag.active {
+                                Drag.x = self.absolute-position.x + self.mouse-x;
+                                Drag.y = self.absolute-position.y + self.mouse-y;
+                            }
+                        }
+                        clicked => {
+                            if !self.dragged { App.open-item(card.id); }
+                        }
+                    }
+                }
+                // Marks where the cards end.
+                tail := Rectangle {
+                    height: 0px;
+                    if root.at-end && root.column.cards.length > 0: DropLine { y: -5px; width: parent.width - 6px; }
+                }
+                if !App.showing-archive: Rectangle {
+                    height: 30px;
+                    border-radius: Theme.radius-small;
+                    background: nta.pressed ? Theme.pressed : nta.has-hover ? Theme.hover : transparent;
+                    animate background { duration: Theme.quick; }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 7px;
+                        Icon { d: Icons.plus; size: 13px; color: Theme.tertiary; y: (parent.height - self.height) / 2; }
+                        Text { text: "New item"; color: Theme.tertiary; font-size: Theme.small; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    nta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { App.new-item(root.column.id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The card under the pointer while it is carried. Fills the window and takes no clicks.
+export component DragGhost inherits Rectangle {
+    if Drag.active: CardFace {
+        x: Drag.x - Drag.grab-x;
+        y: Drag.y - Drag.grab-y;
+        width: Drag.width;
+        height: self.preferred-height;
+        card: Drag.card;
+        lifted: true;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow;
+    }
+}
+
+export component BoardPage inherits Rectangle {
+    VerticalLayout {
+        PageHeader {
+            title: App.showing-archive ? "Archive" : "Board";
+            note: App.filter-text != "" ? "" : App.total == 1 ? "1 item" : App.total + " items";
+            ItemActions { }
+        }
+        if App.filter-text != "": FilterBar { }
+        sv := ScrollView {
+            content-width: max(self.visible-width, row.preferred-width);
+            content-height: self.visible-height;
+            row := HorizontalLayout {
+                height: sv.visible-height;
+                padding: 10px;
+                padding-top: 6px;
+                padding-bottom: 0px;
+                spacing: 4px;
+                alignment: start;
+                for column in App.columns: Column { column: column; }
+                if !App.showing-archive: Rectangle {
+                    width: 40px;
+                    IconButton {
+                        y: 7px;
+                        icon: Icons.plus;
+                        tip: "New column";
+                        size: 26px;
+                        glyph: 14px;
+                        clicked => { App.add-column(); }
+                    }
+                }
+            }
+        }
+    }
+}

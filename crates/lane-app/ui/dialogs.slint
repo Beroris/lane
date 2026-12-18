@@ -1,0 +1,697 @@
+import { Theme, Icons } from "theme.slint";
+import { App, CalDay, PaletteRow } from "state.slint";
+import { Menus } from "menu.slint";
+import { Icon, IconButton, Button, StatusIcon, PriorityIcon, KindIcon, LabelChip, Field, Divider, ProjectTile, ScrollView } from "widgets.slint";
+
+// A panel in the middle of the window over a dimmed page. A click outside it closes it.
+component Dialog inherits Rectangle {
+    in property <length> panel-width: 440px;
+    // How far down the window the panel sits: 0.5 is the middle.
+    in property <float> rise: 0.42;
+    callback dismissed();
+    property <bool> ready;
+    Timer {
+        interval: 12ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
+    Rectangle {
+        background: Theme.scrim;
+        opacity: root.ready ? 1 : 0;
+        animate opacity { duration: Theme.calm; easing: ease-out; }
+        TouchArea {
+            clicked => { root.dismissed(); }
+        }
+    }
+    panel := Rectangle {
+        property <length> slide: root.ready ? 0px : 6px;
+        width: min(root.panel-width, root.width - 32px);
+        height: min(lay.preferred-height, root.height - 32px);
+        x: (root.width - self.width) / 2;
+        y: max(16px, (root.height - self.height) * root.rise) + self.slide;
+        opacity: root.ready ? 1 : 0;
+        border-radius: 12px;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.panel-edge;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: Theme.shadow;
+        clip: true;
+        animate opacity, slide { duration: Theme.calm; easing: ease-out; }
+        TouchArea { }
+        lay := VerticalLayout {
+            @children
+        }
+    }
+}
+
+// One choice on the new-item form: what it is now, and a click to change it.
+component FieldChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> empty;
+    callback pick(length, length);
+    height: 28px;
+    width: lay.preferred-width;
+    border-radius: Theme.radius-small;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.card-edge-hover : Theme.card-edge;
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.pick(self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+    animate background, border-color { duration: Theme.quick; }
+    lay := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 7px;
+        cross-axis-alignment: center;
+        @children
+        Text {
+            text: root.text;
+            color: root.empty ? Theme.tertiary : Theme.text;
+            font-size: Theme.small;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pick(root.absolute-position.x, root.absolute-position.y + root.height + 4px); }
+    }
+}
+
+// The form for a new item.
+export component Composer inherits Dialog {
+    // A chooser opened from the form has closed: typing goes back to the title.
+    property <bool> choosing: Menus.open || App.cal-open;
+    changed choosing => {
+        if !choosing { title.focus(); }
+    }
+    panel-width: 620px;
+    rise: 0.3;
+    dismissed => { App.composer-cancel(); }
+    init => { title.focus(); }
+
+    VerticalLayout {
+        padding: 18px;
+        padding-bottom: 14px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 8px;
+            height: 22px;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+            Text {
+                text: App.project-name;
+                color: Theme.secondary;
+                font-size: Theme.small;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Icon { d: Icons.chevron-right; size: 11px; color: Theme.faint; y: (parent.height - self.height) / 2; }
+            Text {
+                text: "New item";
+                color: Theme.text;
+                font-size: Theme.small;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        Rectangle {
+            height: 28px;
+            title := TextInput {
+                width: parent.width;
+                height: parent.height;
+                text <=> App.composer-title;
+                color: Theme.text;
+                font-size: 18px;
+                font-weight: 600;
+                single-line: true;
+                vertical-alignment: center;
+                selection-background-color: Theme.accent-fill;
+                selection-foreground-color: Theme.text;
+                accessible-label: "Title";
+                accepted => { App.composer-submit(); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape {
+                        App.composer-cancel();
+                        return accept;
+                    }
+                    if e.text == Key.DownArrow {
+                        notes.focus();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            if App.composer-title == "": Text {
+                x: 0;
+                height: parent.height;
+                text: "What needs doing?";
+                color: Theme.faint;
+                font-size: 18px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle {
+            min-height: max(64px, notes.preferred-height);
+            TouchArea {
+                mouse-cursor: MouseCursor.text;
+                clicked => { notes.focus(); }
+            }
+            notes := TextInput {
+                width: parent.width;
+                height: parent.height;
+                text <=> App.composer-description;
+                color: Theme.text;
+                font-size: Theme.body;
+                wrap: word-wrap;
+                single-line: false;
+                selection-background-color: Theme.accent-fill;
+                selection-foreground-color: Theme.text;
+                accessible-label: "Description";
+                key-pressed(e) => {
+                    if e.text == Key.Escape {
+                        App.composer-cancel();
+                        return accept;
+                    }
+                    if e.text == Key.Return && e.modifiers.control {
+                        App.composer-submit();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            if App.composer-description == "": Text {
+                x: 0;
+                y: 0;
+                text: "Add a description. Markdown works.";
+                color: Theme.faint;
+                font-size: Theme.body;
+            }
+        }
+        FlexboxLayout {
+            spacing: 6px;
+            FieldChip {
+                text: App.composer.status;
+                pick(x, y) => { App.composer-field("status", x, y); }
+                StatusIcon { kind: App.composer.status-kind; ground: Theme.panel; }
+            }
+            FieldChip {
+                text: App.composer.priority == 0 ? "Priority" : App.composer.priority-name;
+                empty: App.composer.priority == 0;
+                pick(x, y) => { App.composer-field("priority", x, y); }
+                PriorityIcon { level: App.composer.priority; ground: Theme.panel; }
+            }
+            FieldChip {
+                text: App.composer.kind-name;
+                pick(x, y) => { App.composer-field("kind", x, y); }
+                KindIcon { kind: App.composer.kind; }
+            }
+            FieldChip {
+                text: App.composer.module == "" ? "Module" : App.composer.module;
+                empty: App.composer.module == "";
+                pick(x, y) => { App.composer-field("module", x, y); }
+                Icon { d: Icons.module; size: 14px; weight: 1.4px; color: Theme.tertiary; }
+            }
+            FieldChip {
+                text: App.composer.labels.length == 0 ? "Labels" : App.composer.labels.length == 1 ? App.composer.labels[0].text : App.composer.labels.length + " labels";
+                empty: App.composer.labels.length == 0;
+                pick(x, y) => { App.composer-field("labels", x, y); }
+                if App.composer.labels.length != 1: Icon { d: Icons.label; size: 14px; weight: 1.4px; color: Theme.tertiary; }
+                if App.composer.labels.length == 1: Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.tint(App.composer.labels[0].colour);
+                }
+            }
+            FieldChip {
+                text: App.composer.due == "" ? "Due date" : App.composer.due;
+                empty: App.composer.due == "";
+                pick(x, y) => { App.composer-field("due", x, y); }
+                Icon { d: Icons.calendar; size: 14px; weight: 1.4px; color: Theme.tertiary; }
+            }
+        }
+    }
+    Divider { }
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 18px;
+        spacing: 8px;
+        cross-axis-alignment: center;
+        // Keep the form open to add several in a row.
+        more := Rectangle {
+            width: mlay.preferred-width;
+            height: 26px;
+            accessible-role: checkbox;
+            accessible-label: "Keep open to add another";
+            accessible-checkable: true;
+            accessible-checked: App.composer-more;
+            accessible-action-default => { App.composer-more = !App.composer-more; }
+            mlay := HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 4px;
+                    background: App.composer-more ? Theme.accent : transparent;
+                    border-width: App.composer-more ? 0px : 1.5px;
+                    border-color: mta.has-hover ? Theme.secondary : Theme.faint;
+                    if App.composer-more: Icon { d: Icons.check; size: 11px; weight: 2.4px; color: Theme.on-accent; }
+                }
+                Text {
+                    text: "Keep open to add another";
+                    color: Theme.secondary;
+                    font-size: Theme.small;
+                }
+            }
+            mta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { App.composer-more = !App.composer-more; }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "Cancel";
+            kind: 3;
+            clicked => { App.composer-cancel(); }
+        }
+        Button {
+            text: "Add item";
+            kind: 1;
+            keys: "Enter";
+            enabled: App.composer-title != "";
+            clicked => { App.composer-submit(); }
+        }
+    }
+}
+
+// A name to type, a colour to pick, or a question to answer.
+export component PromptDialog inherits Dialog {
+    panel-width: 400px;
+    dismissed => { App.prompt-cancel(); }
+    init => { keys.focus(); }
+
+    // Catches Enter and Esc when there is nothing to type in.
+    keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                App.prompt-cancel();
+                return accept;
+            }
+            if e.text == Key.Return {
+                App.prompt-submit();
+                return accept;
+            }
+            reject
+        }
+    }
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        VerticalLayout {
+            spacing: 5px;
+            Text {
+                text: App.prompt-title;
+                color: Theme.text;
+                font-size: Theme.heading;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if App.prompt-message != "": Text {
+                text: App.prompt-message;
+                color: Theme.secondary;
+                font-size: Theme.body;
+                wrap: word-wrap;
+            }
+        }
+        if App.prompt-label1 != "": VerticalLayout {
+            spacing: 5px;
+            Text { text: App.prompt-label1; color: Theme.secondary; font-size: Theme.small; }
+            Field {
+                text <=> App.prompt-text1;
+                hint: App.prompt-hint1;
+                init => {
+                    self.focus-me();
+                    self.select-all();
+                }
+                accepted => { App.prompt-submit(); }
+                escaped => { App.prompt-cancel(); }
+            }
+        }
+        if App.prompt-two: VerticalLayout {
+            spacing: 5px;
+            Text { text: App.prompt-label2; color: Theme.secondary; font-size: Theme.small; }
+            Field {
+                text <=> App.prompt-text2;
+                hint: App.prompt-hint2;
+                accepted => { App.prompt-submit(); }
+                escaped => { App.prompt-cancel(); }
+            }
+        }
+        if App.prompt-colours: VerticalLayout {
+            spacing: 7px;
+            Text { text: "Colour"; color: Theme.secondary; font-size: Theme.small; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for c[i] in App.colour-choices: Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 13px;
+                    border-width: App.prompt-colour == i ? 2px : 0px;
+                    border-color: Theme.text;
+                    accessible-role: button;
+                    accessible-label: "Colour " + (i + 1);
+                    accessible-item-selected: App.prompt-colour == i;
+                    accessible-action-default => { App.prompt-colour = i; }
+                    Rectangle {
+                        width: App.prompt-colour == i ? 14px : cta.has-hover ? 20px : 18px;
+                        height: self.width;
+                        border-radius: self.width / 2;
+                        background: Theme.tint(c);
+                        animate width { duration: Theme.quick; easing: ease-out; }
+                    }
+                    cta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { App.prompt-colour = i; }
+                    }
+                }
+            }
+        }
+        if App.prompt-error != "": Text {
+            text: App.prompt-error;
+            color: Theme.danger;
+            font-size: Theme.small;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            padding-top: 4px;
+            spacing: 8px;
+            alignment: end;
+            Button {
+                text: "Cancel";
+                clicked => { App.prompt-cancel(); }
+            }
+            Button {
+                text: App.prompt-action;
+                kind: App.prompt-danger ? 2 : 1;
+                clicked => { App.prompt-submit(); }
+            }
+        }
+    }
+}
+
+component DayCell inherits Rectangle {
+    in property <CalDay> day;
+    width: 32px;
+    height: 30px;
+    border-radius: Theme.radius-small;
+    background: day.selected ? Theme.accent : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: day.date;
+    accessible-action-default => { App.cal-pick(day.date); }
+    Text {
+        text: root.day.day;
+        color: root.day.selected ? Theme.on-accent : root.day.today ? Theme.accent : root.day.in-month ? Theme.text : Theme.faint;
+        font-size: Theme.small;
+        font-weight: root.day.today || root.day.selected ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { App.cal-pick(root.day.date); }
+    }
+}
+
+component Preset inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 26px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-small;
+    background: ta.pressed ? Theme.raised : ta.has-hover ? Theme.raised-hover : Theme.raised;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    animate background { duration: Theme.quick; }
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.small;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A month to pick a due date from, with the usual shortcuts above it.
+export component CalendarPopup inherits Rectangle {
+    property <bool> ready;
+    Timer {
+        interval: 12ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { App.cal-close(); }
+        }
+    }
+    panel := Rectangle {
+        property <bool> below: App.cal-y + self.height <= root.height - 8px;
+        width: 252px;
+        height: lay.preferred-height;
+        x: clamp(App.cal-x, 8px, max(8px, root.width - self.width - 8px));
+        y: self.below ? App.cal-y : max(8px, App.cal-y - self.height - 40px);
+        opacity: root.ready ? 1 : 0;
+        border-radius: Theme.radius;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.panel-edge;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow;
+        animate opacity { duration: Theme.quick; easing: ease-out; }
+        TouchArea { }
+        lay := VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 6px;
+                Preset { text: "Today"; clicked => { App.cal-pick("today"); } }
+                Preset { text: "Tomorrow"; clicked => { App.cal-pick("tomorrow"); } }
+                Preset { text: "In a week"; clicked => { App.cal-pick("week"); } }
+            }
+            HorizontalLayout {
+                height: 28px;
+                padding-left: 6px;
+                Text {
+                    text: App.cal-title;
+                    color: Theme.text;
+                    font-size: Theme.body;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                IconButton { icon: Icons.chevron-left; tip: "Earlier"; size: 26px; glyph: 14px; clicked => { App.cal-shift(-1); } }
+                IconButton { icon: Icons.chevron-right; tip: "Later"; size: 26px; glyph: 14px; clicked => { App.cal-shift(1); } }
+            }
+            VerticalLayout {
+                spacing: 1px;
+                HorizontalLayout {
+                    spacing: 1px;
+                    for d in ["M", "T", "W", "T", "F", "S", "S"]: Text {
+                        text: d;
+                        width: 32px;
+                        height: 22px;
+                        color: Theme.tertiary;
+                        font-size: Theme.tiny;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                for week in 6: HorizontalLayout {
+                    spacing: 1px;
+                    for col in 7: DayCell { day: App.cal-days[week * 7 + col]; }
+                }
+            }
+            if App.cal-has-date: Preset { text: "No date"; clicked => { App.cal-pick(""); } }
+        }
+    }
+    fs := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                App.cal-close();
+                return accept;
+            }
+            accept
+        }
+    }
+    init => { fs.focus(); }
+}
+
+component PaletteLine inherits Rectangle {
+    in property <PaletteRow> entry;
+    in property <bool> current;
+    callback hovered();
+    callback picked();
+    height: 38px;
+    border-radius: Theme.radius-small;
+    background: current ? Theme.selection : transparent;
+    accessible-role: list-item;
+    accessible-label: entry.title;
+    accessible-item-selected: current;
+    accessible-action-default => { root.picked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 11px;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            if root.entry.kind == 0: Icon { d: root.entry.icon; size: 15px; color: Theme.secondary; }
+            if root.entry.kind == 1: StatusIcon { kind: root.entry.state; ground: Theme.panel; }
+            if root.entry.kind == 2: ProjectTile {
+                colour: root.entry.colour;
+                letters: root.entry.letters;
+                ink: root.entry.ink;
+                picture: root.entry.picture;
+                has-picture: root.entry.has-picture;
+            }
+        }
+        Text {
+            text: root.entry.title;
+            color: Theme.text;
+            font-size: Theme.body;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.entry.hint;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.move { root.hovered(); }
+        }
+        clicked => { root.picked(); }
+    }
+}
+
+// Search every project's items, and run commands, from the keyboard.
+export component Palette inherits Dialog {
+    property <length> row-height: 38px;
+    // Keeps the highlighted row in view.
+    function follow() {
+        let top = App.palette-current * row-height;
+        if top < -sv.content-y {
+            sv.content-y = -top;
+        } else if top + row-height > -sv.content-y + sv.visible-height {
+            sv.content-y = -(top + row-height - sv.visible-height);
+        }
+    }
+    panel-width: 620px;
+    rise: 0.22;
+    dismissed => { App.palette-close(); }
+    init => { input.focus(); }
+
+    HorizontalLayout {
+        height: 50px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        Icon { d: Icons.search; size: 16px; color: Theme.tertiary; y: (parent.height - self.height) / 2; }
+        Rectangle {
+            horizontal-stretch: 1;
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                text <=> App.palette-query;
+                color: Theme.text;
+                font-size: 15px;
+                single-line: true;
+                vertical-alignment: center;
+                selection-background-color: Theme.accent-fill;
+                selection-foreground-color: Theme.text;
+                accessible-label: "Search items and commands";
+                edited => {
+                    App.palette-edited(self.text);
+                    sv.content-y = 0px;
+                }
+                accepted => { App.palette-run(App.palette-current); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape {
+                        App.palette-close();
+                        return accept;
+                    }
+                    if e.text == Key.DownArrow {
+                        App.palette-current = min(App.palette-rows.length - 1, App.palette-current + 1);
+                        root.follow();
+                        return accept;
+                    }
+                    if e.text == Key.UpArrow {
+                        App.palette-current = max(0, App.palette-current - 1);
+                        root.follow();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            if App.palette-query == "": Text {
+                x: 0;
+                height: parent.height;
+                text: "Search items, or type a command";
+                color: Theme.tertiary;
+                font-size: 15px;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Divider { }
+    Rectangle {
+        height: App.palette-rows.length == 0 ? 64px : min(App.palette-rows.length, 9) * root.row-height + 12px;
+        if App.palette-rows.length == 0: Text {
+            text: "Nothing matches.";
+            color: Theme.tertiary;
+            font-size: Theme.body;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        sv := ScrollView {
+            content-width: self.visible-width;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: sv.visible-width;
+                padding: 6px;
+                alignment: start;
+                for r[i] in App.palette-rows: PaletteLine {
+                    entry: r;
+                    current: i == App.palette-current;
+                    hovered => { App.palette-current = i; }
+                    picked => { App.palette-run(i); }
+                }
+            }
+        }
+    }
+}

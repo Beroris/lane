@@ -1,0 +1,116 @@
+// Colours, type and motion shared by every view. Neutral greys throughout (red, green and blue
+// equal), near-black in the dark theme, with one accent: the open project's own colour.
+
+export global Theme {
+    in-out property <bool> dark: true;
+    // Set from code: the open project's colour, adjusted to read on this theme's background.
+    in-out property <color> accent: dark ? #e879f9 : #a21caf;
+    in-out property <color> on-accent: dark ? #1a1a1a : #ffffff;
+    in-out property <bool> motion: true;
+
+    // The window base: title bar and sidebar.
+    out property <color> base: dark ? #101010 : #f3f3f3;
+    // The page layer over it.
+    out property <color> page: dark ? #161616 : #fbfbfb;
+    out property <color> page-edge: dark ? #242424 : #e3e3e3;
+    out property <color> card: dark ? #1d1d1d : #ffffff;
+    out property <color> card-hover: dark ? #222222 : #ffffff;
+    out property <color> card-edge: dark ? #2b2b2b : #e4e4e4;
+    out property <color> card-edge-hover: dark ? #3a3a3a : #cfcfcf;
+    // Panels that float over the page: menus, dialogs, the item panel.
+    out property <color> panel: dark ? #1a1a1a : #ffffff;
+    out property <color> panel-edge: dark ? #2e2e2e : #dedede;
+    // Insets and quiet fills: fields, chips, code blocks.
+    out property <color> raised: dark ? #232323 : #f1f1f1;
+    out property <color> raised-hover: dark ? #2a2a2a : #eaeaea;
+    out property <color> text: dark ? #f2f2f2 : #1a1a1a;
+    out property <color> secondary: dark ? #b0b0b0 : #585858;
+    out property <color> tertiary: dark ? #868686 : #6f6f6f;
+    out property <color> faint: dark ? #5a5a5a : #a8a8a8;
+    out property <color> divider: dark ? #ffffff12 : #0000000f;
+    out property <color> edge: dark ? #ffffff1c : #0000001c;
+    out property <color> selection: dark ? #ffffff12 : #0000000b;
+    out property <color> hover: dark ? #ffffff0a : #00000007;
+    out property <color> pressed: dark ? #ffffff07 : #00000004;
+    out property <color> danger: dark ? #f87171 : #c81e1e;
+    out property <color> warning: dark ? #f5b042 : #b45309;
+    out property <color> good: dark ? #4ade80 : #15803d;
+    out property <color> info: dark ? #60a5fa : #1d4ed8;
+    out property <color> scrim: dark ? #00000099 : #00000047;
+    out property <color> shadow: dark ? #000000a0 : #00000033;
+    out property <color> accent-soft: accent.with-alpha(dark ? 0.14 : 0.1);
+    out property <color> accent-fill: accent.with-alpha(dark ? 0.26 : 0.2);
+
+    out property <duration> quick: motion ? 110ms : 0ms;
+    out property <duration> calm: motion ? 200ms : 0ms;
+
+    // Type scale. Geist's line boxes run a little tall, so stacked labels sit 2px tighter.
+    out property <length> body: 13px;
+    out property <length> small: 12px;
+    out property <length> tiny: 11px;
+    out property <length> heading: 15px;
+    out property <length> title: 20px;
+    out property <length> figure: 26px;
+
+    out property <length> radius: 10px;
+    out property <length> radius-small: 6px;
+
+    // What a column means, as a colour: 0 backlog, 1 to do, 2 in progress, 3 in review, 4 done, 5 cancelled.
+    public pure function status(kind: int) -> color {
+        return kind == 2 ? warning : kind == 3 ? info : kind == 4 ? good : kind == 1 ? secondary : tertiary;
+    }
+    // A label's colour, deepened on light backgrounds where the pastel would wash out.
+    public pure function tint(c: color) -> color {
+        return dark ? c : c.darker(0.45);
+    }
+}
+
+// Line icons drawn on a 24-unit grid with round ends. Original shapes, kept simple.
+export global Icons {
+    out property <string> overview: "M4 4h6.5v6.5H4z M13.5 4H20v6.5h-6.5z M4 13.5h6.5V20H4z M13.5 13.5H20V20h-6.5z";
+    out property <string> board: "M6 5v14 M12 5v7.5 M18 5v11";
+    out property <string> list: "M9 6.5h11 M9 12h11 M9 17.5h11 M4.5 6.5h.5 M4.5 12h.5 M4.5 17.5h.5";
+    out property <string> settings: "M4 7.5h9 M17 7.5h3 M15 5.5v4 M4 16.5h3 M11 16.5h9 M9 14.5v4";
+    out property <string> search: "M10.8 4.5a6.3 6.3 0 1 0 0 12.6a6.3 6.3 0 1 0 0-12.6 M15.5 15.5L20 20";
+    out property <string> chevron-right: "M9.5 6.5l5.5 5.5-5.5 5.5";
+    out property <string> chevron-left: "M14.5 6.5L9 12l5.5 5.5";
+    out property <string> chevron-down: "M6.5 9.5l5.5 5.5 5.5-5.5";
+    out property <string> close: "M6.5 6.5l11 11 M17.5 6.5l-11 11";
+    out property <string> more: "M5.5 12h.5 M11.75 12h.5 M18 12h.5";
+    out property <string> plus: "M12 5v14 M5 12h14";
+    out property <string> check: "M5.5 12.5l4.2 4.2 8.8-9.4";
+    out property <string> info: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17 M12 11v5.5 M12 7.8v.4";
+    out property <string> warning: "M12 4L3 19.5h18z M12 10v4.5 M12 17v.4";
+    out property <string> picture: "M4.5 5h15v14h-15z M4.5 16l4.5-4.5 5.5 5.5 M13 15l2.5-2.5 4 4 M15.3 9h.4";
+    out property <string> folder: "M3.5 6.5h6l2 2h9v10h-17z";
+    out property <string> copy: "M8.5 8.5h11v11h-11z M5 15.5h-.5v-11h11v.5";
+    out property <string> sidebar: "M4 5h16v14H4z M9.5 5v14";
+    out property <string> module: "M12 3.5l7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7z M4.8 7.9L12 12l7.2-4.1 M12 12v8.3";
+    out property <string> label: "M4 5.5h7.5l8 8-6.5 6.5-8-8z M8.2 9.2h.3";
+    out property <string> calendar: "M4.5 6h15v13.5h-15z M4.5 10h15 M8.5 3.5v4 M15.5 3.5v4";
+    out property <string> comment: "M4.5 5.5h15v10.5h-8l-4 3.5v-3.5h-3z";
+    out property <string> history: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17 M12 7.5V12l3 2";
+    out property <string> archive: "M4 5h16v4H4z M5.5 9v10h13V9 M10 13h4";
+    out property <string> trash: "M5 7h14 M9.5 7V4.5h5V7 M6.5 7l1 12.5h9l1-12.5 M10.3 10.5v6 M13.7 10.5v6";
+    out property <string> pencil: "M4.5 19.5l1-4.2L16.6 4.2a1.6 1.6 0 0 1 2.2 0l1 1a1.6 1.6 0 0 1 0 2.2L8.7 18.5z M14.5 6.3l3.2 3.2";
+    out property <string> palette: "M12 3.5a8.5 8.5 0 1 0 0 17c1.4 0 2-1 1.6-2.2c-.5-1.5.4-2.8 2-2.8h2.2c1.6 0 2.7-1.2 2.7-3.1C20.5 7.3 16.7 3.5 12 3.5z M8 11.5h.4 M11 7.8h.4 M15.3 8.6h.4";
+    out property <string> arrow-left: "M19.5 12h-15 M10 6.5L4.5 12l5.5 5.5";
+    out property <string> arrow-right: "M4.5 12h15 M14 6.5l5.5 5.5-5.5 5.5";
+    out property <string> sun: "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M12 3v1.5 M12 19.5V21 M3 12h1.5 M19.5 12H21 M5.6 5.6l1 1 M17.4 17.4l1 1 M5.6 18.4l1-1 M17.4 6.6l1-1";
+    out property <string> plug: "M9 3.5v5 M15 3.5v5 M6.5 8.5h11v3.5a5.5 5.5 0 0 1-11 0z M12 17.5v3";
+    out property <string> filter: "M4.5 6h15 M7.5 12h9 M10.5 18h3";
+    out property <string> restore: "M4.5 12a7.5 7.5 0 1 0 2.2-5.3 M4.5 4.5v4h4";
+    out property <string> return: "M19 5.5v6.5a2 2 0 0 1-2 2H5.5 M9 10.5L5.5 14 9 17.5";
+    // Kinds of item, each in its rounded square: task, bug, feature.
+    out property <string> task: "M6.5 4.5h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z M8.5 12.3l2.4 2.4 4.6-5";
+    out property <string> bug: "M6.5 4.5h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z M12 8.4v4.3 M12 15.5v.3";
+    out property <string> feature: "M6.5 4.5h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2z M12 8.5v7 M8.5 12h7";
+    // Column states.
+    out property <string> ring: "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 1 0 0-17";
+    out property <string> ring-dashed: "M14.2 3.79A8.5 8.5 0 0 1 20.21 9.8 M20.21 14.2A8.5 8.5 0 0 1 14.2 20.21 M9.8 20.21A8.5 8.5 0 0 1 3.79 14.2 M3.79 9.8A8.5 8.5 0 0 1 9.8 3.79";
+    out property <string> disc: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z";
+    out property <string> half: "M12 7.2a4.8 4.8 0 0 1 0 9.6z";
+    out property <string> three-quarters: "M12 12V7.2a4.8 4.8 0 1 1-4.8 4.8z";
+    out property <string> tick: "M8 12.3l2.7 2.7 5.3-5.6";
+    out property <string> cross: "M9 9l6 6 M15 9l-6 6";
+}

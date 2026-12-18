@@ -1,0 +1,322 @@
+import { Theme, Icons } from "theme.slint";
+import { App, SideEntry } from "state.slint";
+import { Icon, IconButton, ProjectTile, ScrollView } from "widgets.slint";
+
+// One page in the sidebar: icon, name, a quiet fill on the current one.
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> keys;
+    in property <int> index;
+    property <bool> active: App.page == index;
+    height: 32px;
+    border-radius: Theme.radius-small;
+    background: active ? Theme.selection : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: tab;
+    accessible-label: label;
+    accessible-item-selected: active;
+    accessible-action-default => { App.navigate(root.index); }
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Icon {
+            d: root.icon;
+            size: 16px;
+            color: root.active ? Theme.text : Theme.secondary;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.secondary;
+            font-size: Theme.body;
+            font-weight: root.active ? 500 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if ta.has-hover && root.keys != "": Text {
+            text: root.keys;
+            color: Theme.tertiary;
+            font-size: Theme.tiny;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { App.navigate(root.index); }
+    }
+}
+
+// The heading over the modules or the labels, with a button to add one.
+component SectionHead inherits Rectangle {
+    in property <string> title;
+    in property <string> tip;
+    callback add();
+    height: 28px;
+    hover := TouchArea { }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 2px;
+        Text {
+            text: root.title;
+            color: Theme.tertiary;
+            font-size: Theme.tiny;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        IconButton {
+            icon: Icons.plus;
+            tip: root.tip;
+            size: 24px;
+            glyph: 13px;
+            y: (parent.height - self.height) / 2;
+            clicked => { root.add(); }
+        }
+    }
+}
+
+// A module or label. Clicking it filters the board to it; clicking again shows everything.
+component SideRow inherits Rectangle {
+    in property <SideEntry> entry;
+    // A module shows the module icon, a label its colour.
+    in property <bool> module;
+    callback toggled();
+    callback menu(length, length);
+    height: 28px;
+    border-radius: Theme.radius-small;
+    background: entry.active ? Theme.selection : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: entry.name;
+    accessible-action-default => { toggled(); }
+    animate background { duration: Theme.quick; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Rectangle {
+            width: 16px;
+            if root.module: Icon {
+                d: Icons.module;
+                size: 14px;
+                weight: 1.4px;
+                color: root.entry.active ? Theme.text : Theme.tertiary;
+            }
+            if !root.module: Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.tint(root.entry.colour);
+            }
+        }
+        Text {
+            text: root.entry.name;
+            color: root.entry.active ? Theme.text : Theme.secondary;
+            font-size: Theme.body;
+            font-weight: root.entry.active ? 500 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Text {
+            text: root.entry.count;
+            color: Theme.tertiary;
+            font-size: Theme.tiny;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => { root.toggled(); }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    width: App.sidebar-hidden ? 0px : 240px;
+    clip: true;
+    animate width { duration: Theme.calm; easing: ease-out; }
+    VerticalLayout {
+        // Laid out at full width even while the sidebar slides shut, so nothing reflows.
+        x: 0;
+        width: 240px;
+        padding: 8px;
+        padding-top: 4px;
+        spacing: 2px;
+
+        // The open project. Its menu renames it, recolours it and switches to the others.
+        project := Rectangle {
+            height: 36px;
+            border-radius: Theme.radius-small;
+            background: pta.pressed ? Theme.pressed : pta.has-hover ? Theme.hover : transparent;
+            animate background { duration: Theme.quick; }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 9px;
+                ProjectTile {
+                    y: (parent.height - self.height) / 2;
+                    colour: App.project-tint;
+                    letters: App.project-letters;
+                    ink: App.project-ink;
+                    picture: App.project-picture;
+                    has-picture: App.project-has-picture;
+                }
+                Text {
+                    text: App.has-project ? App.project-name : "No project";
+                    color: Theme.text;
+                    font-size: Theme.body;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Icon {
+                    d: Icons.chevron-down;
+                    size: 13px;
+                    color: Theme.tertiary;
+                    y: (parent.height - self.height) / 2;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            pta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { App.project-menu(project.absolute-position.x, project.absolute-position.y + project.height + 4px); }
+            }
+        }
+
+        // Search: opens the palette.
+        Rectangle {
+            height: 30px;
+            border-radius: Theme.radius-small;
+            background: sta.has-hover ? Theme.raised-hover : Theme.raised;
+            animate background { duration: Theme.quick; }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 8px;
+                spacing: 9px;
+                Icon { d: Icons.search; size: 14px; color: Theme.tertiary; y: (parent.height - self.height) / 2; }
+                Text { text: "Search"; color: Theme.tertiary; font-size: Theme.body; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: "Ctrl K"; color: Theme.tertiary; font-size: Theme.tiny; vertical-alignment: center; }
+            }
+            sta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { App.open-palette(); }
+            }
+        }
+        Rectangle { height: 6px; }
+
+        NavItem { icon: Icons.overview; label: "Overview"; index: 0; keys: "G O"; }
+        NavItem { icon: Icons.board; label: "Board"; index: 1; keys: "G B"; }
+        NavItem { icon: Icons.list; label: "List"; index: 2; keys: "G L"; }
+        Rectangle { height: 6px; }
+
+        // Modules and labels scroll together when there are many.
+        sv := ScrollView {
+            content-width: self.visible-width;
+            content-height: groups.preferred-height;
+            groups := VerticalLayout {
+                width: sv.visible-width;
+                spacing: 2px;
+                alignment: start;
+                SectionHead { title: "Modules"; tip: "New module"; add => { App.add-module(); } }
+                for m in App.modules: SideRow {
+                    entry: m;
+                    module: true;
+                    toggled => { App.toggle-module(m.id); }
+                    menu(x, y) => { App.module-menu(m.id, x, y); }
+                }
+                if App.modules.length == 0: Text {
+                    text: "Group items by milestone or area.";
+                    color: Theme.faint;
+                    font-size: Theme.small;
+                    x: 10px;
+                    height: 24px;
+                    vertical-alignment: center;
+                }
+                Rectangle { height: 8px; }
+                SectionHead { title: "Labels"; tip: "New label"; add => { App.add-label(); } }
+                for l in App.labels: SideRow {
+                    entry: l;
+                    module: false;
+                    toggled => { App.toggle-label(l.id); }
+                    menu(x, y) => { App.label-menu(l.id, x, y); }
+                }
+                if App.labels.length == 0: Text {
+                    text: "Tag items to filter the board.";
+                    color: Theme.faint;
+                    font-size: Theme.small;
+                    x: 10px;
+                    height: 24px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // The projects, each a tile with its picture or letters: a click switches to it.
+        Rectangle {
+            height: 9px;
+            Rectangle { x: 6px; width: parent.width - 12px; height: 1px; background: Theme.divider; }
+        }
+        // Laid out by hand so the tiles wrap onto more rows when there are many projects.
+        strip := Rectangle {
+            // Tiles in a row, and the tiles to place: one for each project and one for "+".
+            property <int> across: max(1, floor((self.width - 4px) / 27px));
+            property <int> tiles: App.projects.length + 1;
+            height: ceil(tiles / across) * 27px + 5px;
+            for p[i] in App.projects: Rectangle {
+                x: 4px + mod(i, strip.across) * 27px;
+                y: 3px + floor(i / strip.across) * 27px;
+                width: 24px;
+                height: 24px;
+                border-radius: Theme.radius-small;
+                background: p.id == App.project-id ? Theme.selection : sp.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.quick; }
+                ProjectTile {
+                    colour: p.colour;
+                    letters: p.letters;
+                    ink: p.ink;
+                    picture: p.picture;
+                    has-picture: p.has-picture;
+                    opacity: p.id == App.project-id || sp.has-hover ? 1 : 0.72;
+                    animate opacity { duration: Theme.quick; }
+                }
+                sp := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { App.switch-project(p.id); }
+                }
+                Tooltip {
+                    Rectangle {
+                        background: Theme.panel;
+                        border-radius: Theme.radius-small;
+                        border-width: 1px;
+                        border-color: Theme.panel-edge;
+                        HorizontalLayout {
+                            padding: 6px;
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text { text: p.name; color: Theme.text; font-size: Theme.small; }
+                            if i < 9: Text { text: "Ctrl " + (i + 1); color: Theme.tertiary; font-size: Theme.small; }
+                        }
+                    }
+                }
+            }
+            IconButton {
+                icon: Icons.plus;
+                tip: "New project";
+                size: 24px;
+                glyph: 13px;
+                x: 4px + mod(App.projects.length, strip.across) * 27px;
+                y: 3px + floor(App.projects.length / strip.across) * 27px;
+                clicked => { App.new-project(); }
+            }
+        }
+        NavItem { icon: Icons.settings; label: "Settings"; index: 3; keys: "Ctrl ,"; }
+    }
+}

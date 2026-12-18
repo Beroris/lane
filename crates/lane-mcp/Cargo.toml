@@ -1,0 +1,10 @@
+[package]
+name = "lane-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lane's MCP server: lets an agent read and change the board over standard input and output."
+
+[dependencies]
+lane-core.workspace = true
+serde_json.workspace = true

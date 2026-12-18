@@ -1,0 +1,339 @@
+// Everything the window shows and every action it can take. The controller fills the `in`
+// properties and handles the callbacks; views only bind to this.
+
+// A label as a card shows it.
+export struct Chip {
+    text: string,
+    colour: color,
+}
+
+export struct CardData {
+    id: int,
+    key: string,
+    title: string,
+    // 0 task, 1 bug, 2 feature
+    kind: int,
+    // 0 none, 1 urgent, 2 high, 3 medium, 4 low
+    priority: int,
+    labels: [Chip],
+    // Labels beyond the ones in `labels`.
+    more-labels: int,
+    module: string,
+    due: string,
+    // 0 no date, 1 later, 2 today or tomorrow, 3 overdue
+    due-state: int,
+    comments: int,
+    // In a done or cancelled column.
+    closed: bool,
+    status: string,
+    status-kind: int,
+    archived: bool,
+}
+
+export struct ColumnData {
+    id: int,
+    name: string,
+    // 0 backlog, 1 to do, 2 in progress, 3 in review, 4 done, 5 cancelled
+    kind: int,
+    cards: [CardData],
+}
+
+// A label or module in the sidebar.
+export struct SideEntry {
+    id: int,
+    name: string,
+    colour: color,
+    count: int,
+    // The board is filtered to it.
+    active: bool,
+}
+
+export struct ProjectEntry {
+    id: int,
+    name: string,
+    key: string,
+    // The fill of its lettered tile: a tint of the project's colour.
+    colour: color,
+    open: int,
+    // Its tile: the letters on its colour, or its picture when it has one.
+    letters: string,
+    ink: color,
+    picture: image,
+    has-picture: bool,
+}
+
+export struct ActivityRow {
+    item-id: int,
+    key: string,
+    title: string,
+    actor: string,
+    // The actor's first letter, and whether it is the user rather than an agent.
+    initial: string,
+    you: bool,
+    text: string,
+    when: string,
+}
+
+export struct CommentRow {
+    author: string,
+    initial: string,
+    you: bool,
+    body: string,
+    when: string,
+}
+
+export struct StatTile {
+    label: string,
+    value: string,
+    // 0 plain, 1 warning, 2 danger, 3 good
+    tone: int,
+}
+
+export struct Segment {
+    name: string,
+    kind: int,
+    count: int,
+    share: float,
+}
+
+export struct ModuleProgress {
+    id: int,
+    name: string,
+    done: int,
+    total: int,
+}
+
+// One block of a description drawn from its Markdown.
+export struct MdBlock {
+    // 0 paragraph, 1 heading, 2 bullet, 3 checkbox, 4 code, 5 quote, 6 numbered, 7 rule
+    kind: int,
+    text: string,
+    // The same text with its bold, italics, code and links, for the kinds that show them.
+    rich: styled-text,
+    // Heading level, or the number of a numbered item.
+    level: int,
+    checked: bool,
+    // The line of the description a checkbox is on.
+    line: int,
+}
+
+export struct PaletteRow {
+    id: string,
+    value: int,
+    // 0 a command (shows `icon`), 1 an item (shows its column's state), 2 a project (shows its tile)
+    kind: int,
+    icon: string,
+    state: int,
+    colour: color,
+    title: string,
+    hint: string,
+    // Its tile: the letters on its colour, or its picture when it has one.
+    letters: string,
+    ink: color,
+    picture: image,
+    has-picture: bool,
+}
+
+export struct CalDay {
+    date: string,
+    day: int,
+    in-month: bool,
+    today: bool,
+    selected: bool,
+}
+
+// What the item panel shows besides the text being edited.
+export struct DetailData {
+    id: int,
+    key: string,
+    kind: int,
+    kind-name: string,
+    priority: int,
+    priority-name: string,
+    status: string,
+    status-kind: int,
+    module: string,
+    labels: [Chip],
+    due: string,
+    due-state: int,
+    created: string,
+    updated: string,
+    archived: bool,
+}
+
+export global App {
+    // ─── Shell ───
+    // 0 overview, 1 board, 2 list, 3 settings
+    in-out property <int> page: 1;
+    in-out property <bool> sidebar-hidden: false;
+    in property <string> version;
+    in property <[ProjectEntry]> projects;
+    in property <int> project-id;
+    in property <string> project-name;
+    in property <string> project-key;
+    // Its tile: letters on its colour, or its picture.
+    in property <string> project-letters;
+    in property <color> project-tint;
+    in property <color> project-ink;
+    in property <image> project-picture;
+    in property <bool> project-has-picture;
+    in property <string> project-description;
+    in property <color> project-colour;
+    in property <bool> has-project;
+    callback navigate(int);
+    callback toggle-sidebar();
+    callback switch-project(int);
+    // The menu for the open project, at a point in the window.
+    callback project-menu(length, length);
+    callback new-project();
+
+    // ─── Sidebar ───
+    in property <[SideEntry]> modules;
+    in property <[SideEntry]> labels;
+    callback toggle-label(int);
+    callback toggle-module(int);
+    callback label-menu(int, length, length);
+    callback module-menu(int, length, length);
+    callback add-label();
+    callback add-module();
+
+    // ─── Board and list ───
+    in property <[ColumnData]> columns;
+    // Items shown, and items there are before filtering.
+    in property <int> shown;
+    in property <int> total;
+    // What the board is filtered to, in words. Empty when it isn't.
+    in property <string> filter-text;
+    in property <bool> showing-archive;
+    // The item open in the panel, to mark its card.
+    in property <int> open-id: -1;
+    callback clear-filters();
+    callback open-item(int);
+    callback card-menu(int, length, length);
+    // Item, column, the card it was dropped above (-1 for the end of the column).
+    callback drop-item(int, int, int);
+    // New item in a column (-1 for the usual one).
+    callback new-item(int);
+    callback column-menu(int, length, length);
+    callback add-column();
+    callback view-menu(length, length);
+
+    // ─── Item panel ───
+    in property <bool> detail-open;
+    in property <DetailData> detail;
+    in-out property <string> detail-title;
+    in-out property <string> detail-description;
+    in property <[MdBlock]> detail-blocks;
+    in property <[CommentRow]> detail-comments;
+    in property <[ActivityRow]> detail-history;
+    // 0 comments, 1 history
+    in-out property <int> detail-tab;
+    in-out property <string> comment-draft;
+    callback close-detail();
+    // The title or description was edited and left: save it.
+    callback detail-commit();
+    // Open the chooser for a field ("status", "priority", "kind", "module", "labels", "due").
+    callback detail-field(string, length, length);
+    callback detail-menu(length, length);
+    callback send-comment();
+    // A checkbox in the description was clicked: the line it is on.
+    callback toggle-check(int);
+
+    // ─── New item ───
+    in property <bool> composer-open;
+    in-out property <string> composer-title;
+    in-out property <string> composer-description;
+    in property <DetailData> composer;
+    in-out property <bool> composer-more;
+    callback composer-field(string, length, length);
+    callback composer-submit();
+    callback composer-cancel();
+
+    // ─── A small dialog: one or two fields, an optional row of colours, or just a question ───
+    in property <bool> prompt-open;
+    in property <string> prompt-title;
+    in property <string> prompt-message;
+    in property <string> prompt-label1;
+    in property <string> prompt-hint1;
+    in-out property <string> prompt-text1;
+    in property <bool> prompt-two;
+    in property <string> prompt-label2;
+    in property <string> prompt-hint2;
+    in-out property <string> prompt-text2;
+    in property <bool> prompt-colours;
+    in-out property <int> prompt-colour;
+    in property <string> prompt-action;
+    in property <bool> prompt-danger;
+    in property <string> prompt-error;
+    in property <[color]> colour-choices;
+    callback prompt-submit();
+    callback prompt-cancel();
+
+    // ─── Date chooser ───
+    in property <bool> cal-open;
+    in property <length> cal-x;
+    in property <length> cal-y;
+    in property <string> cal-title;
+    in property <[CalDay]> cal-days;
+    in property <bool> cal-has-date;
+    callback cal-shift(int);
+    // A date, "today", "tomorrow", "week", or "" for no date.
+    callback cal-pick(string);
+    callback cal-close();
+
+    // ─── Search and commands ───
+    in property <bool> palette-open;
+    in-out property <string> palette-query;
+    in property <[PaletteRow]> palette-rows;
+    in-out property <int> palette-current;
+    callback open-palette();
+    callback palette-edited(string);
+    callback palette-run(int);
+    callback palette-close();
+
+    // ─── Overview ───
+    in property <[StatTile]> stats;
+    in property <[Segment]> segments;
+    in property <[ModuleProgress]> module-progress;
+    in property <[ActivityRow]> activity;
+
+    // ─── Settings ───
+    // 0 follow Windows, 1 dark, 2 light
+    in-out property <int> theme-mode;
+    in property <string> mcp-command;
+    in property <string> mcp-json;
+    in property <string> data-path;
+    callback set-theme(int);
+    // "command", "json" or "path".
+    callback copy(string);
+    callback open-data-folder();
+
+    // ─── Notice at the foot of the window ───
+    in property <bool> notice-visible;
+    in property <string> notice;
+    // 0 done, 1 warning, 2 failed
+    in property <int> notice-kind;
+    callback notice-dismissed();
+
+    // A menu item was picked: its id and value.
+    callback menu-chosen(string, int);
+    callback menu-closed();
+}
+
+// A card being dragged across the board.
+export global Drag {
+    in-out property <bool> active;
+    in-out property <CardData> card;
+    // The pointer, in the window.
+    in-out property <length> x;
+    in-out property <length> y;
+    // Where on the card it was picked up.
+    in-out property <length> grab-x;
+    in-out property <length> grab-y;
+    in-out property <length> width;
+    // The column under the pointer, and the place in it the card would land: `slot` counts
+    // only when `slot-column` is that column, otherwise the card goes to the end.
+    in-out property <int> column: -1;
+    in-out property <int> slot-column: -1;
+    in-out property <int> slot: -1;
+}

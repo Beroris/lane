@@ -1,0 +1,224 @@
+import "../../../assets/fonts/GeistVariable.ttf";
+
+import { Theme, Icons } from "theme.slint";
+import { App, Drag } from "state.slint";
+import { Menus, MenuHost, MenuEntry } from "menu.slint";
+import { Icon, IconButton, Button } from "widgets.slint";
+import { Sidebar } from "sidebar.slint";
+import { PageHeader } from "header.slint";
+import { BoardPage, DragGhost } from "board.slint";
+import { ListPage } from "list.slint";
+import { DetailPanel } from "detail.slint";
+import { OverviewPage } from "overview.slint";
+import { SettingsPage } from "settings.slint";
+import { Composer, PromptDialog, CalendarPopup, Palette } from "dialogs.slint";
+
+export { App, Drag, Theme, Icons, Menus, MenuEntry }
+
+// Shown when there are no projects at all.
+component NoProject inherits Rectangle {
+    VerticalLayout {
+        PageHeader { title: "Lane"; }
+        Rectangle {
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: "No projects yet";
+                    color: Theme.text;
+                    font-size: Theme.heading;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "A project has its own board, labels, modules and colour.";
+                    color: Theme.secondary;
+                    font-size: Theme.body;
+                    horizontal-alignment: center;
+                }
+                Rectangle { height: 10px; }
+                HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        text: "New project";
+                        icon: Icons.plus;
+                        kind: 1;
+                        clicked => { App.new-project(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Lane";
+    icon: @image-url("../../../assets/icon.png");
+    default-font-family: "Geist";
+    default-font-size: 13px;
+    background: Theme.base;
+    preferred-width: 1320px;
+    preferred-height: 820px;
+    min-width: 780px;
+    min-height: 480px;
+
+    // Something is open over the page and has the keyboard.
+    property <bool> overlay: App.composer-open || App.prompt-open || App.palette-open || App.cal-open || Menus.open;
+    // G was pressed: the next letter picks a page.
+    property <bool> going;
+    changed overlay => {
+        if !overlay { keys.focus(); }
+    }
+    Timer {
+        interval: 1200ms;
+        running: root.going;
+        triggered => { root.going = false; }
+    }
+
+    pure function digit(text: string) -> int {
+        return text == "1" ? 0 : text == "2" ? 1 : text == "3" ? 2 : text == "4" ? 3 : text == "5" ? 4 : text == "6" ? 5 : text == "7" ? 6 : text == "8" ? 7 : text == "9" ? 8 : -1;
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.modifiers.control && !e.modifiers.alt {
+                if e.text == "k" {
+                    App.open-palette();
+                    return accept;
+                }
+                if e.text == "b" {
+                    App.toggle-sidebar();
+                    return accept;
+                }
+                if e.text == "," {
+                    App.navigate(3);
+                    return accept;
+                }
+                if root.digit(e.text) >= 0 {
+                    if root.digit(e.text) < App.projects.length {
+                        App.switch-project(App.projects[root.digit(e.text)].id);
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+            if e.modifiers.alt || e.modifiers.meta {
+                return reject;
+            }
+            if e.text == Key.Escape {
+                if App.detail-open {
+                    App.close-detail();
+                    return accept;
+                }
+                if App.filter-text != "" {
+                    App.clear-filters();
+                    return accept;
+                }
+                return reject;
+            }
+            if root.going {
+                root.going = false;
+                if e.text == "o" {
+                    App.navigate(0);
+                    return accept;
+                }
+                if e.text == "b" {
+                    App.navigate(1);
+                    return accept;
+                }
+                if e.text == "l" {
+                    App.navigate(2);
+                    return accept;
+                }
+            }
+            if e.text == "c" && App.has-project {
+                App.new-item(-1);
+                return accept;
+            }
+            if e.text == "/" {
+                App.open-palette();
+                return accept;
+            }
+            if e.text == "g" {
+                root.going = true;
+                return accept;
+            }
+            reject
+        }
+
+        HorizontalLayout {
+            Sidebar { }
+            // The page: a lighter layer over the window's base, its corner rounded where it meets the sidebar.
+            page := Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.page;
+                border-top-left-radius: App.sidebar-hidden ? 0px : Theme.radius;
+                border-width: 1px;
+                border-color: Theme.page-edge;
+                clip: true;
+                if !App.has-project && App.page != 3: NoProject { }
+                if App.has-project && App.page == 0: OverviewPage { }
+                if App.has-project && App.page == 1: BoardPage { }
+                if App.has-project && App.page == 2: ListPage { }
+                if App.page == 3: SettingsPage { }
+                if App.detail-open && App.page != 3: DetailPanel {
+                    x: parent.width - self.width;
+                    y: 0;
+                    width: min(480px, parent.width - 40px);
+                    height: parent.height;
+                }
+            }
+        }
+
+        DragGhost { }
+        if App.composer-open: Composer { }
+        if App.palette-open: Palette { }
+        if App.prompt-open: PromptDialog { }
+        if App.cal-open: CalendarPopup { }
+        if Menus.open: MenuHost {
+            chosen(id, value) => { App.menu-chosen(id, value); }
+            closed => { App.menu-closed(); }
+        }
+
+        // What just happened, at the foot of the window for a few seconds.
+        if App.notice-visible: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 20px;
+            width: min(nlay.preferred-width, parent.width - 40px);
+            height: 38px;
+            border-radius: Theme.radius;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.panel-edge;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Theme.shadow;
+            nlay := HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 6px;
+                spacing: 9px;
+                cross-axis-alignment: center;
+                Icon {
+                    d: App.notice-kind == 0 ? Icons.check : App.notice-kind == 1 ? Icons.info : Icons.warning;
+                    size: 15px;
+                    color: App.notice-kind == 0 ? Theme.good : App.notice-kind == 1 ? Theme.warning : Theme.danger;
+                }
+                Text {
+                    text: App.notice;
+                    color: Theme.text;
+                    font-size: Theme.body;
+                    overflow: elide;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    tip: "Dismiss";
+                    size: 26px;
+                    glyph: 13px;
+                    clicked => { App.notice-dismissed(); }
+                }
+            }
+        }
+    }
+
+    init => { keys.focus(); }
+}

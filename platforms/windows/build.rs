@@ -1,0 +1,47 @@
+fn main() {
+    println!("cargo:rerun-if-changed=res/app.rc");
+    println!("cargo:rerun-if-changed=res/app.manifest");
+    println!("cargo:rerun-if-changed=res/app.ico");
+    println!("cargo:rerun-if-changed=../../Cargo.toml");
+    // The version resource follows the workspace version, so Settings → Apps and the file's
+    // Properties show the same number as the release.
+    let version = env!("CARGO_PKG_VERSION");
+    let mut parts: Vec<u32> = version.split(['.', '-']).filter_map(|p| p.parse().ok()).collect();
+    parts.resize(4, 0);
+    let comma = parts.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",");
+    let out = std::env::var("OUT_DIR").unwrap();
+    let rc = std::fs::read_to_string("res/app.rc").unwrap().replace("@VERSION_COMMA@", &comma).replace("@VERSION@", version);
+    let res_dir = std::path::Path::new(&out).join("res");
+    std::fs::create_dir_all(&res_dir).unwrap();
+    for f in ["app.ico", "app.manifest"] {
+        std::fs::copy(format!("res/{f}"), res_dir.join(f)).unwrap();
+    }
+    let rc_path = res_dir.join("app.rc");
+    std::fs::write(&rc_path, rc).unwrap();
+    embed_resource::compile(&rc_path, embed_resource::NONE).manifest_required().unwrap();
+
+    // The interface's system libraries are loaded when first called instead of at start. The app
+    // loads them all anyway; `lane mcp`, of which several run at once, never calls most of them,
+    // and starts faster, with fewer handles and half the memory, for not having them.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        for dll in [
+            "user32",
+            "gdi32",
+            "shell32",
+            "shlwapi",
+            "comctl32",
+            "uxtheme",
+            "oleaut32",
+            "ole32",
+            "combase",
+            "dwmapi",
+            "dwrite",
+            "imm32",
+            "uiautomationcore",
+            "advapi32",
+        ] {
+            println!("cargo:rustc-link-arg-bin=lane=/DELAYLOAD:{dll}.dll");
+        }
+        println!("cargo:rustc-link-arg-bin=lane=delayimp.lib");
+    }
+}
