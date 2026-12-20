@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/lane-core", "crates/lane-mcp", "crates/lane-app", "platforms/windows"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-only"
@@ -14,7 +14,7 @@ lane-mcp = { path = "crates/lane-mcp" }
 lane-app = { path = "crates/lane-app" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Project icons: the few formats people keep icons in, and SVG without its text and font support.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "bmp"] }
@@ -33,6 +33,9 @@ slint = { version = "=1.18.1", default-features = false, features = [
     "raw-window-handle-06",
 ] }
 slint-build = "=1.18.1"
+# Slint's internals, for the one thing its public interface can't ask for: drawing the whole window
+# again (crates/lane-app/src/repaint.rs). Not covered by semver, so it moves with slint.
+i-slint-core = { version = "=1.18.1", default-features = false }
 
 [profile.release]
 opt-level = 3

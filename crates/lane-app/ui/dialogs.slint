@@ -1,7 +1,7 @@
 import { Theme, Icons } from "theme.slint";
 import { App, CalDay, PaletteRow } from "state.slint";
 import { Menus } from "menu.slint";
-import { Icon, IconButton, Button, StatusIcon, PriorityIcon, KindIcon, LabelChip, Field, Divider, ProjectTile, ScrollView } from "widgets.slint";
+import { Icon, IconButton, Button, StatusIcon, PriorityIcon, KindIcon, LabelChip, Field, LongField, Divider, ProjectTile, ScrollView } from "widgets.slint";
 
 // A panel in the middle of the window over a dimmed page. A click outside it closes it.
 component Dialog inherits Rectangle {
@@ -338,7 +338,14 @@ export component PromptDialog inherits Dialog {
         if App.prompt-label1 != "": VerticalLayout {
             spacing: 5px;
             Text { text: App.prompt-label1; color: Theme.secondary; font-size: Theme.small; }
-            Field {
+            if App.prompt-long: LongField {
+                text <=> App.prompt-text1;
+                hint: App.prompt-hint1;
+                init => { self.focus-me(); }
+                accepted => { App.prompt-submit(); }
+                escaped => { App.prompt-cancel(); }
+            }
+            if !App.prompt-long: Field {
                 text <=> App.prompt-text1;
                 hint: App.prompt-hint1;
                 init => {
@@ -405,6 +412,7 @@ export component PromptDialog inherits Dialog {
             }
             Button {
                 text: App.prompt-action;
+                keys: App.prompt-long ? "Ctrl Enter" : "";
                 kind: App.prompt-danger ? 2 : 1;
                 clicked => { App.prompt-submit(); }
             }

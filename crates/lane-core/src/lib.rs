@@ -2,12 +2,14 @@
 //! history of what changed, all in one SQLite file. The app and the MCP server both go through
 //! [`Store`], so every change follows the same rules whoever makes it.
 
+mod backup;
 pub mod dates;
 pub mod icon;
 mod model;
 mod seed;
 mod store;
 
+pub use backup::Backup;
 pub use model::*;
 pub use store::{Error, Result, Store};
 

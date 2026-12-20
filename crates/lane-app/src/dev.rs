@@ -3,7 +3,7 @@
 //! by semicolons, with positions in logical pixels from the window's top-left corner:
 //!
 //! `size:w,h` `wait:400` `move:x,y` `press:x,y` `release:x,y` `click:x,y` `rclick:x,y` `type:some text`
-//! `key:c` `ctrl:k` `esc` `enter` `down` `up`
+//! `key:c` `ctrl:k` `ctrl:enter` `esc` `enter` `down` `up` `mark:file` (creates the file, to show how far it got)
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -28,6 +28,10 @@ fn events(step: &str) -> (Vec<WindowEvent>, u64) {
     let key = |text: SharedString| vec![WindowEvent::KeyPressed { text: text.clone() }, WindowEvent::KeyReleased { text }];
     let left = PointerEventButton::Left;
     let list = match name.trim() {
+        "mark" => {
+            let _ = std::fs::write(arg.trim(), "");
+            return (Vec::new(), 0);
+        }
         "wait" => return (Vec::new(), arg.trim().parse().unwrap_or(200)),
         "move" => point(arg).map(|position| vec![WindowEvent::PointerMoved { position }]),
         "press" => point(arg).map(|position| vec![WindowEvent::PointerMoved { position }, WindowEvent::PointerPressed { position, button: left }]),
@@ -51,7 +55,7 @@ fn events(step: &str) -> (Vec<WindowEvent>, u64) {
         "ctrl" => {
             let control: SharedString = Key::Control.into();
             let mut all = vec![WindowEvent::KeyPressed { text: control.clone() }];
-            all.extend(key(arg.into()));
+            all.extend(key(if arg == "enter" { Key::Return.into() } else { arg.into() }));
             all.push(WindowEvent::KeyReleased { text: control });
             Some(all)
         }

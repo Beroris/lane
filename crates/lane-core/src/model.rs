@@ -1,5 +1,7 @@
 //! What Lane stores.
 
+use crate::store::{Result, invalid};
+
 pub type Id = i64;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -268,6 +270,30 @@ pub struct NewItem {
     pub labels: Vec<Id>,
 }
 
+/// A change to part of a description, made to whatever it says at that moment.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextEdit {
+    /// Adds text at the end, as a paragraph of its own.
+    Append(String),
+    /// Replaces one passage. It has to be there exactly once.
+    Replace { from: String, to: String },
+}
+
+impl TextEdit {
+    pub fn apply(&self, text: &str) -> Result<String> {
+        match self {
+            TextEdit::Append(more) if text.is_empty() => Ok(more.trim().to_string()),
+            TextEdit::Append(more) => Ok(format!("{text}\n\n{}", more.trim())),
+            TextEdit::Replace { from, to } => match text.matches(from.as_str()).count() {
+                _ if from.is_empty() => invalid("say which text to replace"),
+                0 => invalid("the text to replace isn't in the description"),
+                1 => Ok(text.replacen(from.as_str(), to, 1)),
+                n => invalid(format!("the text to replace is in the description {n} times: give more of it, so that only one place matches")),
+            },
+        }
+    }
+}
+
 /// The fields of an item to change. `None` leaves a field as it is.
 #[derive(Clone, Debug, Default)]
 pub struct ItemPatch {
@@ -278,7 +304,65 @@ pub struct ItemPatch {
     pub kind: Option<Kind>,
     pub module_id: Option<Option<Id>>,
     pub due: Option<Option<String>>,
+    /// Replaces all of its labels.
     pub labels: Option<Vec<Id>>,
+    /// Added to the labels it has, or to `labels`.
+    pub add_labels: Vec<Id>,
+    /// Taken off after that.
+    pub remove_labels: Vec<Id>,
+    /// Changes part of the description, instead of `description`.
+    pub edit: Option<TextEdit>,
+    /// The description the new one was written from. If it says something else by now, nothing is
+    /// changed and the answer is `Error::Stale`.
+    pub description_was: Option<String>,
+}
+
+/// The label that says an item needs the user, whatever column it is in. Each project has its own
+/// label of this name, or none.
+pub const WAITING_LABEL: &str = "Waiting on me";
+
+impl Label {
+    pub fn is_waiting(&self) -> bool {
+        self.name.trim().eq_ignore_ascii_case(WAITING_LABEL)
+    }
+}
+
+/// What an item in the inbox wants from the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// An answer before it can go on.
+    Decision,
+    /// A look at finished work.
+    Review,
+}
+
+impl Ask {
+    /// From the column an item is in, and whether it has the [`WAITING_LABEL`].
+    pub fn of(column: StatusKind, waiting: bool) -> Option<Ask> {
+        match column {
+            StatusKind::Review => Some(Ask::Review),
+            _ if waiting && !column.is_closed() => Some(Ask::Decision),
+            _ => None,
+        }
+    }
+}
+
+/// An item waiting on the user. Its `labels` are left empty.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InboxItem {
+    pub item: Item,
+    pub ask: Ask,
+    /// The name of its column.
+    pub status: String,
+    /// When it came to its column or got the label.
+    pub since: i64,
+}
+
+/// An approval, with the item before and after it, so that it can be undone.
+#[derive(Clone, Debug)]
+pub struct Approval {
+    pub before: Item,
+    pub after: Item,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -303,4 +387,6 @@ pub struct Activity {
     /// What they did, to follow the actor's name: "moved it to In review".
     pub text: String,
     pub created_at: i64,
+    /// It replaced a description, which is kept: see `Store::replaced_text`.
+    pub keeps_text: bool,
 }

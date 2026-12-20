@@ -197,7 +197,8 @@ component CommentView inherits Rectangle {
 
 component HistoryView inherits Rectangle {
     in property <ActivityRow> entry;
-    height: max(18px, words.preferred-height);
+    property <length> said: max(18px, words.preferred-height);
+    height: said + (entry.keeps-text ? 20px : 0px);
     Avatar { x: 2px; y: 0; initial: root.entry.initial; you: root.entry.you; size: 18px; }
     words := Text {
         x: 32px;
@@ -215,6 +216,23 @@ component HistoryView inherits Rectangle {
         text: root.entry.when;
         color: Theme.tertiary;
         font-size: Theme.small;
+    }
+    if root.entry.keeps-text: back := Text {
+        x: 32px;
+        y: root.said;
+        width: self.preferred-width;
+        height: 18px;
+        text: "Put back what it said before";
+        color: bta.has-hover ? Theme.text : Theme.accent;
+        font-size: Theme.small;
+        vertical-alignment: center;
+        accessible-role: button;
+        accessible-label: self.text;
+        accessible-action-default => { App.put-back(root.entry.id); }
+        bta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { App.put-back(root.entry.id); }
+        }
     }
 }
 
@@ -274,11 +292,43 @@ export component DetailPanel inherits Rectangle {
                     clicked => { App.close-detail(); }
                 }
             }
+            // It is waiting on the user: the answer is given here.
+            if App.detail.ask != 0: Rectangle {
+                height: 48px;
+                background: Theme.raised;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    if App.detail.ask == 2: StatusIcon { kind: 3; ground: Theme.raised; }
+                    if App.detail.ask == 1: Icon { d: Icons.comment; size: 14px; color: Theme.warning; }
+                    Text {
+                        text: App.detail.ask == 2 ? "Ready for you to review" : "Needs your answer";
+                        color: Theme.text;
+                        font-size: Theme.body;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        text: App.detail.ask == 2 ? "Send back" : "Answer";
+                        kind: 3;
+                        clicked => { App.send-back(App.detail.id); }
+                    }
+                    Button {
+                        text: "Approve";
+                        icon: Icons.check;
+                        kind: 1;
+                        clicked => { App.approve(App.detail.id); }
+                    }
+                }
+            }
             sv := ScrollView {
                 content-width: self.visible-width;
                 content-height: body.preferred-height;
                 body := VerticalLayout {
                     width: sv.visible-width;
+                    padding-top: App.detail.ask != 0 ? 14px : 0px;
                     padding-left: 20px;
                     padding-right: 20px;
                     padding-bottom: 20px;

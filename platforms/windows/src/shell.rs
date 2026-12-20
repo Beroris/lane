@@ -92,6 +92,10 @@ impl Shell for WinShell {
         set_attr(h, DWMWA_TEXT_COLOR, &colorref(if dark { (0xe8, 0xe8, 0xe8) } else { (0x1a, 0x1a, 0x1a) }));
     }
 
+    fn on_contents_lost(&self, window: &slint::Window, lost: Box<dyn Fn()>) -> bool {
+        hwnd(window).is_some_and(|h| crate::repaint::watch(h, lost))
+    }
+
     fn raise(&self, window: &slint::Window) {
         let Some(h) = hwnd(window) else { return };
         unsafe {

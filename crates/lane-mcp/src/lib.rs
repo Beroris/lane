@@ -13,7 +13,7 @@ mod tools;
 
 use std::io::{self, BufRead, Write};
 
-use lane_core::Store;
+use lane_core::{Store, dates};
 use serde_json::{Value, json};
 
 /// Protocol versions this server can speak, newest first.
@@ -21,8 +21,9 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Lane is the user's local project board (kanban). Projects have a short key (WEB), columns such as To Do, In Progress, In Review and Done, \
 modules (one per item: a milestone or area) and coloured labels (several per item). Items are addressed by key, like WEB-12. \
-Call list_projects first to learn the keys, columns, modules and labels. Use only labels and modules that exist; create new ones with create_label or create_module when the user asks for them. \
-Move an item by setting its status with update_item. Descriptions are Markdown. Dates are YYYY-MM-DD. \
+Call list_projects first to learn the keys, columns, modules and labels, and name the project you mean in every call that takes one. Use only labels and modules that exist; create new ones with create_label or create_module when the user asks for them. \
+Move an item by setting its status with update_item. \
+The user's inbox shows every item in a review column, and every open one labelled Waiting on me: they approve it, or answer in a comment that sends it back, so read the comments before you pick an item up. Descriptions are Markdown. Dates are YYYY-MM-DD. \
 You cannot delete items: archive_item takes one off the board and restore_item brings it back. \
 A project's tile shows letters from its name unless it has a picture; set_project_icon gives it one from a picture file, when the user asks. \
 The user sees every change in the app straight away, with your name in the item's history, so keep titles short and specific.";
@@ -31,11 +32,14 @@ pub struct Server {
     store: Store,
     /// Who the history says made each change: the connected client's name.
     actor: String,
+    seen: tools::Seen,
+    /// The day the board was last checked for that day's backup.
+    backed_up: String,
 }
 
 impl Server {
     pub fn new(store: Store) -> Self {
-        Server { store, actor: "Agent".into() }
+        Server { store, actor: "Agent".into(), seen: tools::Seen::new(), backed_up: String::new() }
     }
 
     /// Answers one message. `None` for notifications, which get no reply.
@@ -86,8 +90,14 @@ impl Server {
         }
         let empty = json!({});
         let args = params.get("arguments").filter(|a| a.is_object()).unwrap_or(&empty);
+        // Before an agent's first call of the day changes anything. A copy that can't be made is no
+        // reason to turn the agent away: the app says so to the user.
+        let today = dates::today();
+        if self.backed_up != today && self.store.back_up_daily().unwrap_or(true) {
+            self.backed_up = today;
+        }
         // A tool that fails still answers: the agent reads why and can try again.
-        Ok(match tools::run(&self.store, &self.actor, name, args) {
+        Ok(match tools::run(&self.store, &self.actor, &mut self.seen, name, args) {
             Ok(value) => json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": false }),
             Err(why) => json!({ "content": [{ "type": "text", "text": why }], "isError": true }),
         })
@@ -252,6 +262,52 @@ mod tests {
         assert!(failed && why.contains("In Progress"), "{why}");
         let (failed, _) = call(&mut s, "get_item", json!({ "key": "NOPE-4" }));
         assert!(failed);
+    }
+
+    #[test]
+    fn with_several_projects_the_agent_has_to_say_which() {
+        let mut s = Server::new(Store::in_memory().unwrap());
+        ok(&mut s, "create_project", json!({ "name": "Web" }));
+        let other = ok(&mut s, "create_project", json!({ "name": "Api" }));
+        // The one open in the app is no hint about what the agent means.
+        let id = s.store.find_project("API").unwrap().unwrap().id;
+        s.store.set_setting("current_project", &id.to_string()).unwrap();
+        for (tool, args) in [
+            ("create_item", json!({ "title": "Lost" })),
+            ("create_items", json!({ "items": [{ "title": "Lost" }] })),
+            ("list_items", json!({})),
+            ("create_label", json!({ "name": "Lost" })),
+            ("create_module", json!({ "name": "Lost" })),
+            ("set_project_icon", json!({ "path": "" })),
+        ] {
+            let (failed, why) = call(&mut s, tool, args);
+            assert!(failed && why.contains("WEB (Web), API (Api)"), "{tool}: {why}");
+        }
+        assert_eq!(ok(&mut s, "create_item", json!({ "project": other["key"], "title": "Found" }))["key"], "API-1");
+    }
+
+    #[test]
+    fn a_description_edited_by_someone_else_is_not_replaced() {
+        let mut s = Server::new(Store::in_memory().unwrap());
+        ok(&mut s, "create_project", json!({ "name": "Web" }));
+        ok(&mut s, "create_item", json!({ "title": "A", "description": "First" }));
+        // Its own text it can rewrite, again and again.
+        ok(&mut s, "update_item", json!({ "key": "WEB-1", "description": "- [ ] One" }));
+        ok(&mut s, "update_item", json!({ "key": "WEB-1", "append_description": "- [ ] Two" }));
+        ok(&mut s, "update_item", json!({ "key": "WEB-1", "description": "- [ ] One\n- [ ] Two" }));
+
+        let id = s.store.item_by_key("WEB-1").unwrap().id;
+        let theirs = lane_core::ItemPatch { description: Some("- [ ] One\n- [ ] Two\n- [ ] Three".into()), ..Default::default() };
+        s.store.update_item(id, theirs, "You").unwrap();
+        let (failed, why) = call(&mut s, "update_item", json!({ "key": "WEB-1", "description": "Mine", "priority": "high" }));
+        assert!(failed && why.contains("get_item"), "{why}");
+        assert_eq!(s.store.item(id).unwrap().priority.name(), "none");
+        // Ticking a box needs no reading, and leaves their line alone. It doesn't count as having read it.
+        ok(&mut s, "update_item", json!({ "key": "WEB-1", "replace_in_description": { "from": "[ ] One", "to": "[x] One" } }));
+        assert!(call(&mut s, "update_item", json!({ "key": "WEB-1", "description": "Mine" })).0);
+        assert_eq!(ok(&mut s, "get_item", json!({ "key": "WEB-1" }))["description"], "- [x] One\n- [ ] Two\n- [ ] Three");
+        ok(&mut s, "update_item", json!({ "key": "WEB-1", "description": "Mine" }));
+        assert!(call(&mut s, "update_item", json!({ "key": "WEB-1", "description": "x", "append_description": "y" })).0);
     }
 
     #[test]

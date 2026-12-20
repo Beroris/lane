@@ -9,14 +9,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use lane_core::dates::{self, Due};
-use lane_core::{COLOURS, Id, Item, ItemPatch, Kind, Label, Module, NewItem, Priority, Project, Status, StatusKind, Store};
+use lane_core::{Approval, Ask, Backup, COLOURS, Id, InboxItem, Item, ItemPatch, Kind, Label, Module, NewItem, Priority, Project, Status, StatusKind, Store};
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::colour::{accent_for, color, hex_color, on_accent, rgb};
 use crate::tile::{Tile, Tiles};
 use crate::{
-    ActivityRow, App, CalDay, CardData, Chip, ColumnData, CommentRow, DetailData, Drag, Icons, MainWindow, MdBlock, MenuEntry, Menus, ModuleProgress,
-    PaletteRow, Platform, ProjectEntry, Segment, Shell, SideEntry, StatTile, Theme, md,
+    ActivityRow, App, BackupRow, CalDay, CardData, Chip, ColumnData, CommentRow, DetailData, Drag, Icons, InboxRow, MainWindow, MdBlock, MenuEntry, Menus,
+    ModuleProgress, PaletteRow, Platform, ProjectEntry, Segment, Shell, SideEntry, StatTile, Theme, md,
 };
 
 /// The name changes made in the app are recorded under. Agents appear under their own.
@@ -25,6 +25,12 @@ const ME: &str = "You";
 thread_local! {
     static CTRL: RefCell<Option<Rc<Ctrl>>> = const { RefCell::new(None) };
 }
+
+// The pages, as the interface numbers them.
+const BOARD: i32 = 1;
+const LIST: i32 = 2;
+const SETTINGS: i32 = 3;
+const INBOX: i32 = 4;
 
 /// What a chooser changes: an item that exists, or the one being written in the new-item form.
 #[derive(Clone, Copy, PartialEq)]
@@ -65,6 +71,9 @@ enum Prompt {
     RenameColumn(Id),
     DeleteColumn(Id),
     DeleteItem(Id),
+    SendBack(Id),
+    /// Puts back the copy at this place in the list.
+    Restore(usize),
 }
 
 /// A row of the palette, and what running it does.
@@ -112,6 +121,14 @@ struct State {
     labels: Vec<Label>,
     /// The project's items that aren't archived.
     items: Vec<Item>,
+    /// What is waiting on the user, in every project.
+    inbox: Vec<InboxItem>,
+    /// The approval that the notice on screen offers to undo.
+    approval: Option<Approval>,
+    /// The copies of the board listed in Settings.
+    backups: Vec<Backup>,
+    /// The day today's copy was last seen to.
+    backed_up: String,
     /// Its archived ones, loaded while the archive is showing.
     archived: Vec<Item>,
     f_labels: BTreeSet<Id>,
@@ -187,6 +204,8 @@ struct Ctrl {
     tiles: RefCell<Tiles>,
     /// The screen scale the sidebar's tiles were last drawn for.
     tile_scale: Cell<f32>,
+    /// The window exists and [`Ctrl::window_ready`] has done its work.
+    window_ready: Cell<bool>,
     s: RefCell<State>,
     poll: Timer,
     notice_timer: Timer,
@@ -245,6 +264,15 @@ fn due_parts(due: &Option<String>, today: &str) -> (SharedString, i32) {
             )
         }
         None => (SharedString::new(), 0),
+    }
+}
+
+/// "Tomorrow" as "Due tomorrow", "Dec 15" as "Due Dec 15".
+fn due_in_words(due: &str) -> SharedString {
+    match due {
+        "" => "".into(),
+        "Today" | "Tomorrow" | "Yesterday" => format!("Due {}", due.to_lowercase()).into(),
+        date => format!("Due {date}").into(),
     }
 }
 
@@ -323,6 +351,10 @@ pub fn run(platform: Platform) -> Result<(), Box<dyn std::error::Error>> {
         modules: Vec::new(),
         labels: Vec::new(),
         items: Vec::new(),
+        inbox: Vec::new(),
+        approval: None,
+        backups: Vec::new(),
+        backed_up: String::new(),
         archived: Vec::new(),
         f_labels: BTreeSet::new(),
         f_module: None,
@@ -354,6 +386,7 @@ pub fn run(platform: Platform) -> Result<(), Box<dyn std::error::Error>> {
         board: RefCell::new(Vec::new()),
         tiles: RefCell::new(Tiles::default()),
         tile_scale: Cell::new(0.0),
+        window_ready: Cell::new(false),
         s: RefCell::new(state),
         poll: Timer::default(),
         notice_timer: Timer::default(),
@@ -362,12 +395,12 @@ pub fn run(platform: Platform) -> Result<(), Box<dyn std::error::Error>> {
     ctrl.start(&ui);
     CTRL.with(|c| *c.borrow_mut() = Some(ctrl.clone()));
     ui.show()?;
-    // The frame can only be styled once the window exists, which is after the first turn of the event loop.
+    // The window exists only after the first turn of the event loop, and this can come before that:
+    // `tick` tries again.
     let weak = Rc::downgrade(&ctrl);
     Timer::single_shot(Duration::from_millis(1), move || {
         if let Some(c) = weak.upgrade() {
-            c.s.borrow_mut().themed = None;
-            c.apply_theme();
+            c.window_ready();
         }
     });
     #[cfg(debug_assertions)]
@@ -430,7 +463,7 @@ impl Ctrl {
         };
         app.set_theme_mode(mode);
         app.set_sidebar_hidden(setting("sidebar").as_deref() == Some("hidden"));
-        app.set_page(setting("page").and_then(|p| p.parse::<i32>().ok()).filter(|p| (0..=2).contains(p)).unwrap_or(1));
+        app.set_page(setting("page").and_then(|p| p.parse::<i32>().ok()).filter(|p| (0..=LIST).contains(p) || *p == INBOX).unwrap_or(BOARD));
         if let (Some(w), Some(h)) = (setting("width").and_then(|v| v.parse::<f32>().ok()), setting("height").and_then(|v| v.parse::<f32>().ok()))
             && w >= 780.0
             && h >= 480.0
@@ -466,7 +499,7 @@ impl Ctrl {
             c.toggle_sidebar();
         });
         bind!(self, app.on_switch_project, |c, id| {
-            c.select_project(id as Id);
+            c.switch_project(id as Id);
         });
         bind!(self, app.on_project_menu, |c, x, y| {
             c.project_menu(x, y);
@@ -492,6 +525,22 @@ impl Ctrl {
         });
         bind!(self, app.on_add_module, |c| {
             c.ask_new_module(None);
+        });
+
+        bind!(self, app.on_approve, |c, id| {
+            c.approve(id as Id);
+        });
+        bind!(self, app.on_send_back, |c, id| {
+            c.ask_send_back(id as Id);
+        });
+        bind!(self, app.on_put_back, |c, id| {
+            c.put_back(id as Id);
+        });
+        bind!(self, app.on_restore_backup, |c, at| {
+            c.ask_restore(at.max(0) as usize);
+        });
+        bind!(self, app.on_notice_acted, |c| {
+            c.undo_approval();
         });
 
         bind!(self, app.on_clear_filters, |c| {
@@ -626,37 +675,40 @@ impl Ctrl {
 
     // ─── Notices ───────────────────────────────────────────────────────────
 
-    /// `kind`: 0 done, 1 worth knowing, 2 failed.
-    fn notice(self: &Rc<Self>, text: &str, kind: i32) {
-        let app_ui = self.ui();
-        let app = app_ui.global::<App>();
+    /// Says what happened, at the foot of the window for a few seconds. `kind`: 0 done, 1 worth
+    /// knowing, 2 failed. `action` is a button on it.
+    fn say(&self, text: &str, kind: i32, action: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let app = ui.global::<App>();
         app.set_notice(text.into());
         app.set_notice_kind(kind);
+        app.set_notice_action(action.into());
         app.set_notice_visible(true);
+        let time = if !action.is_empty() {
+            8000
+        } else if kind == 2 {
+            6000
+        } else {
+            3200
+        };
         let weak = self.ui.clone();
-        self.notice_timer.start(TimerMode::SingleShot, Duration::from_millis(if kind == 2 { 6000 } else { 3200 }), move || {
+        self.notice_timer.start(TimerMode::SingleShot, Duration::from_millis(time), move || {
             if let Some(ui) = weak.upgrade() {
                 ui.global::<App>().set_notice_visible(false);
             }
         });
     }
 
+    fn notice(&self, text: &str, kind: i32) {
+        self.say(text, kind, "");
+    }
+
     fn fail(&self, error: impl Display) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let app = ui.global::<App>();
         let mut text = error.to_string();
         if let Some(first) = text.get(..1) {
             text = first.to_uppercase() + &text[1..];
         }
-        app.set_notice(text.into());
-        app.set_notice_kind(2);
-        app.set_notice_visible(true);
-        let weak = self.ui.clone();
-        self.notice_timer.start(TimerMode::SingleShot, Duration::from_millis(6000), move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.global::<App>().set_notice_visible(false);
-            }
-        });
+        self.say(&text, 2, "");
     }
 
     /// Carries out a change and shows the result; says why when it couldn't be made.
@@ -670,6 +722,26 @@ impl Ctrl {
                 self.fail(e);
                 None
             }
+        }
+    }
+
+    /// Does what needs the window to exist, the first time it does: styles its frame, and draws all
+    /// of it again whenever the system throws its contents away.
+    fn window_ready(&self) {
+        if self.window_ready.get() {
+            return;
+        }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let weak = self.ui.clone();
+        let lost = move || {
+            if let Some(ui) = weak.upgrade() {
+                crate::repaint::whole_next_frame(ui.window());
+            }
+        };
+        if self.shell.on_contents_lost(ui.window(), Box::new(lost)) {
+            self.window_ready.set(true);
+            self.s.borrow_mut().themed = None;
+            self.apply_theme();
         }
     }
 
@@ -726,11 +798,29 @@ impl Ctrl {
         if self.store.data_version() != self.s.borrow().seen {
             self.reload();
         }
+        self.window_ready();
         self.apply_theme();
+        self.back_up();
         // On a screen with another scale the pictures are drawn again at its size.
         if self.tile_scale.get() != ui.window().scale_factor() {
             self.push_projects(&ui, &self.s.borrow());
         }
+    }
+
+    /// Makes the day's copy of the board, if no program has yet.
+    fn back_up(&self) {
+        let today = dates::today();
+        if self.s.borrow().backed_up == today {
+            return;
+        }
+        match self.store.back_up_daily() {
+            Ok(true) => {}
+            // Nothing to copy yet: look again later.
+            Ok(false) => return,
+            Err(e) => self.fail(format!("today's backup couldn't be made: {e}")),
+        }
+        self.s.borrow_mut().backed_up = today;
+        self.show_backups();
     }
 
     // ─── Loading ───────────────────────────────────────────────────────────
@@ -742,6 +832,7 @@ impl Ctrl {
         ui.global::<Drag>().set_active(false);
         let seen = self.store.data_version();
         let projects = self.store.projects().unwrap_or_default();
+        let inbox = self.store.inbox().unwrap_or_default();
         {
             let mut s = self.s.borrow_mut();
             s.seen = seen;
@@ -756,6 +847,7 @@ impl Ctrl {
                 s.detail = None;
             }
             s.projects = projects;
+            s.inbox = inbox;
             match &current {
                 Some(p) => {
                     s.statuses = self.store.statuses(p.id).unwrap_or_default();
@@ -832,6 +924,41 @@ impl Ctrl {
         app.set_project_tint(tile.as_ref().map(|t| t.colour).unwrap_or_default());
         app.set_project_ink(tile.as_ref().map(|t| t.ink).unwrap_or_default());
         app.set_project_picture(tile.map(|t| t.picture).unwrap_or_default());
+        // It shows the projects' tiles too.
+        self.push_inbox(ui, s);
+    }
+
+    fn push_inbox(&self, ui: &MainWindow, s: &State) {
+        let app = ui.global::<App>();
+        let (today, now, dark) = (dates::today(), lane_core_now(), self.dark(s.theme_mode));
+        let rows = |ask: Ask| -> Vec<InboxRow> {
+            let wanted = s.inbox.iter().filter(|i| i.ask == ask);
+            wanted
+                .filter_map(|i| {
+                    let project = s.projects.iter().find(|p| p.id == i.item.project_id)?;
+                    let tile = self.tile(ui, dark, project);
+                    let (due, due_state) = due_parts(&i.item.due, &today);
+                    Some(InboxRow {
+                        id: i.item.id as i32,
+                        title: i.item.title.as_str().into(),
+                        about: format!("{}  ·  {}  ·  {}", i.item.key, project.name, i.status).into(),
+                        review: ask == Ask::Review,
+                        priority: i.item.priority.as_i64() as i32,
+                        due: due_in_words(&due),
+                        due_state,
+                        when: dates::ago(i.since, now).into(),
+                        colour: tile.colour,
+                        letters: tile.letters,
+                        ink: tile.ink,
+                        picture: tile.picture,
+                        has_picture: tile.has_picture,
+                    })
+                })
+                .collect()
+        };
+        publish(app.get_inbox_decisions(), rows(Ask::Decision), |m| app.set_inbox_decisions(m));
+        publish(app.get_inbox_reviews(), rows(Ask::Review), |m| app.set_inbox_reviews(m));
+        app.set_inbox_count(s.inbox.len() as i32);
     }
 
     fn push_shell(&self, ui: &MainWindow, s: &State) {
@@ -972,6 +1099,8 @@ impl Ctrl {
 
     fn activity_row(a: &lane_core::Activity, now: i64) -> ActivityRow {
         ActivityRow {
+            id: a.id as i32,
+            keeps_text: a.keeps_text,
             item_id: a.item_id.map_or(-1, |id| id as i32),
             key: a.item_key.as_str().into(),
             title: a.item_title.as_str().into(),
@@ -1048,8 +1177,13 @@ impl Ctrl {
         let ui = self.ui();
         let app = ui.global::<App>();
         app.set_page(page);
-        if (0..=2).contains(&page) {
-            self.save("page", &page.to_string());
+        match page {
+            SETTINGS => self.show_backups(),
+            _ => self.save("page", &page.to_string()),
+        }
+        if page == INBOX {
+            // How long things have waited is worked out again each time it is opened.
+            self.push_inbox(&ui, &self.s.borrow());
         }
     }
 
@@ -1059,6 +1193,16 @@ impl Ctrl {
         let hidden = !app.get_sidebar_hidden();
         app.set_sidebar_hidden(hidden);
         self.save("sidebar", if hidden { "hidden" } else { "shown" });
+    }
+
+    /// Opens a project the user picked: from a page that isn't about one, that means its board.
+    fn switch_project(&self, id: Id) {
+        self.select_project(id);
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        if matches!(app.get_page(), SETTINGS | INBOX) {
+            self.navigate(BOARD);
+        }
     }
 
     fn select_project(&self, id: Id) {
@@ -1078,11 +1222,6 @@ impl Ctrl {
             s.detail = None;
         }
         self.save("current_project", &id.to_string());
-        let ui = self.ui();
-        let app = ui.global::<App>();
-        if app.get_page() == 3 {
-            app.set_page(1);
-        }
         self.reload();
     }
 
@@ -1108,8 +1247,8 @@ impl Ctrl {
     fn show_items(&self) {
         let ui = self.ui();
         let app = ui.global::<App>();
-        if app.get_page() != 1 && app.get_page() != 2 {
-            app.set_page(1);
+        if !matches!(app.get_page(), BOARD | LIST) {
+            app.set_page(BOARD);
         }
         self.reload();
     }
@@ -1413,7 +1552,9 @@ impl Ctrl {
                     kind: (after.kind != before.kind).then_some(after.kind),
                     module_id: (after.module_id != before.module_id).then_some(after.module_id),
                     due: (after.due != before.due).then(|| after.due.clone()),
-                    labels: (after.labels != before.labels).then(|| after.labels.clone()),
+                    // Only the difference, so a label an agent adds at the same moment stays.
+                    add_labels: after.labels.iter().filter(|l| !before.labels.contains(l)).copied().collect(),
+                    remove_labels: before.labels.iter().filter(|l| !after.labels.contains(l)).copied().collect(),
                     ..Default::default()
                 };
                 self.change(self.store.update_item(id, patch, ME));
@@ -1431,7 +1572,7 @@ impl Ctrl {
             (s.menu, s.menu_at)
         };
         match (menu, id) {
-            (Menu::Project, "project") => self.select_project(value),
+            (Menu::Project, "project") => self.switch_project(value),
             (Menu::Project, "project-new") => self.ask_new_project(),
             (Menu::Project, "project-edit") => self.ask_edit_project(value),
             (Menu::Project, "project-icon") => self.ask_icon(value),
@@ -1560,8 +1701,8 @@ impl Ctrl {
         let ui = self.ui();
         let app = ui.global::<App>();
         app.set_comment_draft("".into());
-        if app.get_page() == 3 {
-            app.set_page(1);
+        if app.get_page() == SETTINGS {
+            app.set_page(BOARD);
         }
         self.show_detail(true);
     }
@@ -1615,6 +1756,12 @@ impl Ctrl {
         data.created = dates::stamp(item.created_at, now).into();
         data.updated = dates::ago(item.updated_at, now).into();
         data.archived = item.archived;
+        let waiting = s.labels.iter().any(|l| l.is_waiting() && item.labels.contains(&l.id));
+        data.ask = match s.status(item.status_id).and_then(|x| Ask::of(x.kind, waiting)).filter(|_| !item.archived) {
+            None => 0,
+            Some(Ask::Decision) => 1,
+            Some(Ask::Review) => 2,
+        };
         if closed {
             data.due_state = data.due_state.min(1);
         }
@@ -1726,7 +1873,71 @@ impl Ctrl {
         let Some(id) = self.s.borrow().detail else { return };
         let Ok(item) = self.store.item(id) else { return };
         let Some(description) = md::toggle(&item.description, line.max(0) as usize) else { return };
-        self.change(self.store.update_item(id, ItemPatch { description: Some(description), ..Default::default() }, ME));
+        self.change(self.store.update_item(
+            id,
+            ItemPatch { description: Some(description), description_was: Some(item.description), ..Default::default() },
+            ME,
+        ));
+    }
+
+    /// Puts back the description that an edit in the history replaced. The one there now is kept in
+    /// the history in turn.
+    fn put_back(&self, activity: Id) {
+        self.flush_detail();
+        let Some(id) = self.s.borrow().detail else { return };
+        let text = match self.store.replaced_text(activity) {
+            Ok(text) => text,
+            Err(e) => return self.fail(e),
+        };
+        if self.change(self.store.update_item(id, ItemPatch { description: Some(text), ..Default::default() }, ME)).is_some() {
+            self.notice("The earlier description is back", 0);
+        }
+    }
+
+    // ─── The inbox ─────────────────────────────────────────────────────────
+
+    fn approve(&self, id: Id) {
+        self.flush_detail();
+        let Some(approval) = self.change(self.store.approve(id, ME)) else { return };
+        let key = approval.after.key.clone();
+        self.s.borrow_mut().approval = Some(approval);
+        self.answered(id);
+        self.say(&format!("{key} approved"), 0, "Undo");
+    }
+
+    fn undo_approval(&self) {
+        let Some(approval) = self.s.borrow_mut().approval.take() else { return };
+        if let Some(item) = self.change(self.store.undo_approval(&approval, ME)) {
+            self.notice(&format!("{} is waiting on you again", item.key), 0);
+        }
+    }
+
+    /// In the inbox an item that has had its answer is finished with: its panel closes.
+    fn answered(&self, id: Id) {
+        if self.ui().global::<App>().get_page() == INBOX && self.s.borrow().detail == Some(id) {
+            self.close_detail();
+        }
+    }
+
+    fn ask_send_back(&self, id: Id) {
+        self.flush_detail();
+        let Some(one) = self.s.borrow().inbox.iter().find(|i| i.item.id == id).cloned() else { return };
+        // A comment already being written on it is most likely the answer.
+        let draft = if self.s.borrow().detail == Some(id) { self.ui().global::<App>().get_comment_draft().to_string() } else { String::new() };
+        let key = &one.item.key;
+        let (title, message, label, hint, action) = match one.ask {
+            Ask::Review => (
+                format!("Send {key} back"),
+                "It leaves review to be worked on again, with your comment on it.",
+                "Comment",
+                "What needs to change?",
+                "Send back",
+            ),
+            Ask::Decision => {
+                (format!("Answer {key}"), "Your answer goes on it as a comment, and it stops waiting on you.", "Answer", "What should happen?", "Send answer")
+            }
+        };
+        self.ask(Prompt::SendBack(id), &title, message, Some((label, hint, &draft)), None, None, action, false);
     }
 
     // ─── New item ──────────────────────────────────────────────────────────
@@ -1885,6 +2096,7 @@ impl Ctrl {
         app.set_prompt_label1(label.into());
         app.set_prompt_hint1(hint.into());
         app.set_prompt_text1(text.into());
+        app.set_prompt_long(matches!(prompt, Prompt::SendBack(_)));
         app.set_prompt_two(second.is_some());
         let (label, hint, text) = second.unwrap_or_default();
         app.set_prompt_label2(label.into());
@@ -2112,6 +2324,8 @@ impl Ctrl {
                 | Prompt::DeleteColumn(_)
                 | Prompt::DeleteItem(_)
                 | Prompt::DescribeProject(_)
+                | Prompt::SendBack(_)
+                | Prompt::Restore(_)
                 | Prompt::None
         );
         if needs_name && first.is_empty() {
@@ -2136,7 +2350,7 @@ impl Ctrl {
                     s.archive = false;
                     drop(s);
                     self.save("current_project", &p.id.to_string());
-                    app.set_page(1);
+                    app.set_page(BOARD);
                 }
                 Prompt::EditProject(id) => {
                     self.store.update_project(id, Some(&first), (!second.is_empty()).then_some(second.as_str()), None, Some(colour))?;
@@ -2174,6 +2388,26 @@ impl Ctrl {
                     let key = self.store.item(id).map(|i| i.key).unwrap_or_default();
                     self.store.delete_item(id, ME)?;
                     said = Some(format!("{key} deleted"));
+                }
+                Prompt::SendBack(id) => {
+                    let item = self.store.send_back(id, &first, ME)?;
+                    if self.s.borrow().detail == Some(id) {
+                        app.set_comment_draft("".into());
+                    }
+                    self.answered(id);
+                    said = Some(format!("{} answered, with your comment on it", item.key));
+                }
+                Prompt::Restore(at) => {
+                    let Some(copy) = self.s.borrow().backups.get(at).cloned() else { return Ok(()) };
+                    self.flush_detail();
+                    self.store.restore(&copy.path)?;
+                    // Whatever was open may not be there now, or may be something else.
+                    let mut s = self.s.borrow_mut();
+                    s.detail = None;
+                    s.approval = None;
+                    drop(s);
+                    self.show_backups();
+                    said = Some("Backup restored".into());
                 }
             }
             Ok(())
@@ -2261,6 +2495,7 @@ impl Ctrl {
         };
         if s.project.is_some() {
             command("New item", "C", icons.get_plus(), Action::NewItem, &mut rows, &mut actions);
+            command("Go to the inbox", "G I", icons.get_inbox(), Action::Page(INBOX), &mut rows, &mut actions);
             command("Go to the board", "G B", icons.get_board(), Action::Page(1), &mut rows, &mut actions);
             command("Go to the list", "G L", icons.get_list(), Action::Page(2), &mut rows, &mut actions);
             command("Go to the overview", "G O", icons.get_overview(), Action::Page(0), &mut rows, &mut actions);
@@ -2308,7 +2543,7 @@ impl Ctrl {
         self.ui().global::<App>().set_palette_open(false);
         match action {
             Action::Item(id) => self.open_item(id),
-            Action::Project(id) => self.select_project(id),
+            Action::Project(id) => self.switch_project(id),
             Action::Page(page) => self.navigate(page),
             Action::NewItem => self.new_item(-1),
             Action::NewProject => self.ask_new_project(),
@@ -2326,6 +2561,43 @@ impl Ctrl {
 
     // ─── Settings ──────────────────────────────────────────────────────────
 
+    /// Lists the copies of the board, while Settings is showing.
+    fn show_backups(&self) {
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        if app.get_page() != SETTINGS {
+            return;
+        }
+        let all = self.store.backups();
+        let rows = all
+            .iter()
+            .map(|b| BackupRow {
+                title: dates::day_and_time(b.made_at).into(),
+                note: format!("{}{}", what_it_holds(b), if b.before_restore { ", before a restore" } else { "" }).into(),
+            })
+            .collect();
+        publish(app.get_backups(), rows, |m| app.set_backups(m));
+        self.s.borrow_mut().backups = all;
+    }
+
+    fn ask_restore(&self, at: usize) {
+        let Some(copy) = self.s.borrow().backups.get(at).cloned() else { return };
+        self.ask(
+            Prompt::Restore(at),
+            "Restore this backup?",
+            &format!(
+                "Every project goes back to how it was then ({}): {}. What's on the board now is backed up first, so you can return to it.",
+                dates::day_and_time(copy.made_at),
+                what_it_holds(&copy)
+            ),
+            None,
+            None,
+            None,
+            "Restore",
+            true,
+        );
+    }
+
     fn copy(self: &Rc<Self>, what: &str) {
         let ui = self.ui();
         let app = ui.global::<App>();
@@ -2341,6 +2613,12 @@ impl Ctrl {
             self.fail("Couldn't reach the clipboard");
         }
     }
+}
+
+/// "3 projects, 41 items"
+fn what_it_holds(copy: &Backup) -> String {
+    let count = |n: i64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    format!("{}, {}", count(copy.projects, "project"), count(copy.items, "item"))
 }
 
 fn lane_core_now() -> i64 {

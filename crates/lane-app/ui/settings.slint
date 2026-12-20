@@ -1,5 +1,5 @@
 import { Theme, Icons } from "theme.slint";
-import { App } from "state.slint";
+import { App, BackupRow } from "state.slint";
 import { Icon, IconButton, Button, Segmented, Divider, ScrollView } from "widgets.slint";
 import { PageHeader } from "header.slint";
 
@@ -64,6 +64,34 @@ component Row inherits Rectangle {
         @children
     }
     if !root.last: Divider { y: parent.height - 1px; }
+}
+
+// A copy of the board, on one line.
+component CopyRow inherits Rectangle {
+    in property <BackupRow> entry;
+    callback restore();
+    height: 40px;
+    HorizontalLayout {
+        spacing: 12px;
+        cross-axis-alignment: center;
+        Text {
+            text: root.entry.title;
+            color: Theme.text;
+            font-size: Theme.body;
+        }
+        Text {
+            text: root.entry.note;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Button {
+            text: "Restore…";
+            kind: 3;
+            clicked => { root.restore(); }
+        }
+    }
 }
 
 // Text to paste somewhere else, with a button that copies it.
@@ -166,7 +194,6 @@ export component SettingsPage inherits Rectangle {
                     Row {
                         title: "Everything is kept in one file on this PC";
                         note: App.data-path;
-                        last: true;
                         Button {
                             text: "Copy path";
                             kind: 3;
@@ -177,6 +204,15 @@ export component SettingsPage inherits Rectangle {
                             icon: Icons.folder;
                             clicked => { App.open-data-folder(); }
                         }
+                    }
+                    Row {
+                        title: "Backups are automatic";
+                        note: App.backups.length == 0 ? "One for each day Lane is used. The last seven are kept, and will be listed here." : "One for each day Lane is used. The last seven are kept.";
+                        last: true;
+                    }
+                    for copy[i] in App.backups: CopyRow {
+                        entry: copy;
+                        restore => { App.restore-backup(i); }
                     }
                 }
 

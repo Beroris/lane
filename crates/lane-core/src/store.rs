@@ -9,7 +9,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use crate::model::*;
 use crate::{COLOURS, dates};
@@ -20,6 +20,8 @@ pub enum Error {
     NotFound(String),
     /// The request can't be carried out as given. The text says why.
     Invalid(String),
+    /// The text to be replaced isn't the one the change was made from: somebody edited it first.
+    Stale,
     Db(rusqlite::Error),
 }
 
@@ -28,6 +30,7 @@ impl fmt::Display for Error {
         match self {
             Error::NotFound(what) => write!(f, "{what} not found"),
             Error::Invalid(why) => f.write_str(why),
+            Error::Stale => f.write_str("the description has changed since it was read"),
             Error::Db(e) => write!(f, "database error: {e}"),
         }
     }
@@ -43,7 +46,7 @@ impl From<rusqlite::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-fn invalid<T>(why: impl Into<String>) -> Result<T> {
+pub(crate) fn invalid<T>(why: impl Into<String>) -> Result<T> {
     Err(Error::Invalid(why.into()))
 }
 
@@ -54,6 +57,11 @@ pub fn now() -> i64 {
 /// Room left between neighbours in a column, so a card can be dropped between two others
 /// without renumbering the rest.
 const GAP: f64 = 1024.0;
+
+/// The version of the tables below, kept in the file. A file with an older one is brought up to it
+/// when it is opened. Only add to the tables: an agent's server that was started before an update
+/// goes on using the file with the old program.
+pub(crate) const VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -174,6 +182,8 @@ fn status_from(row: &Row<'_>) -> rusqlite::Result<Status> {
     Ok(Status { id: row.get(0)?, project_id: row.get(1)?, name: row.get(2)?, kind: StatusKind::from_i64(row.get(3)?), position: row.get(4)? })
 }
 
+const ACTIVITY_COLUMNS: &str = "id, project_id, item_id, item_key, item_title, actor, text, created_at, was IS NOT NULL";
+
 fn activity_from(row: &Row<'_>) -> rusqlite::Result<Activity> {
     Ok(Activity {
         id: row.get(0)?,
@@ -184,6 +194,7 @@ fn activity_from(row: &Row<'_>) -> rusqlite::Result<Activity> {
         actor: row.get(5)?,
         text: row.get(6)?,
         created_at: row.get(7)?,
+        keeps_text: row.get(8)?,
     })
 }
 
@@ -220,7 +231,7 @@ fn clean_key(key: &str) -> Result<String> {
 }
 
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl Store {
@@ -233,7 +244,7 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    pub(crate) fn init(conn: Connection) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -241,20 +252,48 @@ impl Store {
         // largest size it ever reached: servers stay open for hours, so it is rarely removed.
         conn.pragma_update(None, "journal_size_limit", 1_048_576)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 0 {
-            conn.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT;"))?;
-        }
-        if version < 2 {
-            // The app and an agent's server can open an old file at the same moment: take the
-            // write lock first and look again, so only one of them adds the column.
-            conn.execute_batch("BEGIN IMMEDIATE")?;
-            let now: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-            let changed = if now < 2 { conn.execute_batch("ALTER TABLE projects ADD COLUMN icon BLOB; PRAGMA user_version = 2;") } else { Ok(()) };
-            conn.execute_batch(if changed.is_ok() { "COMMIT" } else { "ROLLBACK" })?;
-            changed?;
-        }
+        Self::migrate(&conn)?;
         Ok(Store { conn })
+    }
+
+    /// Makes the tables in a new file, and adds what later versions added to an old one.
+    fn migrate(conn: &Connection) -> Result<()> {
+        let version = || conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+        if version()? >= VERSION {
+            return Ok(());
+        }
+        // The app and an agent's server can open a file at the same moment: take the write lock
+        // first and look again, so only one of them does this.
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        let from = version()?;
+        if from < 1 {
+            tx.execute_batch(SCHEMA)?;
+        }
+        if from < 2 {
+            tx.execute_batch("ALTER TABLE projects ADD COLUMN icon BLOB;")?;
+        }
+        if from < 3 {
+            // The description an edit replaced, so it can be put back.
+            tx.execute_batch("ALTER TABLE activity ADD COLUMN was TEXT;")?;
+        }
+        if from < VERSION {
+            tx.pragma_update(None, "user_version", VERSION)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Carries out a change as one whole: everything in `change` is saved together, or none of it.
+    /// The write lock is taken before `change` reads anything, so what it reads can't be altered by
+    /// another program before it writes. Called inside another change, it becomes part of that one.
+    fn write<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return change();
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let out = change()?;
+        tx.commit()?;
+        Ok(out)
     }
 
     /// Changes each time another connection commits to the file. Not changed by this one.
@@ -297,94 +336,100 @@ impl Store {
 
     /// Creates a project with the usual four columns. Without a key, one is made from the name.
     pub fn create_project(&self, name: &str, key: Option<&str>, colour: Option<&str>) -> Result<Project> {
-        let name = clean_name("a project", name)?;
-        let existing = self.projects()?;
-        let key = match key.map(str::trim).filter(|k| !k.is_empty()) {
-            Some(k) => {
-                let k = clean_key(k)?;
-                if existing.iter().any(|p| p.key.eq_ignore_ascii_case(&k)) {
-                    return invalid(format!("another project already uses the key {k}"));
+        self.write(|| {
+            let name = clean_name("a project", name)?;
+            let existing = self.projects()?;
+            let key = match key.map(str::trim).filter(|k| !k.is_empty()) {
+                Some(k) => {
+                    let k = clean_key(k)?;
+                    if existing.iter().any(|p| p.key.eq_ignore_ascii_case(&k)) {
+                        return invalid(format!("another project already uses the key {k}"));
+                    }
+                    k
                 }
-                k
-            }
-            None => {
-                let base = key_from_name(&name);
-                let mut k = base.clone();
-                let mut n = 2;
-                while existing.iter().any(|p| p.key.eq_ignore_ascii_case(&k)) {
-                    k = format!("{base}{n}");
-                    n += 1;
+                None => {
+                    let base = key_from_name(&name);
+                    let mut k = base.clone();
+                    let mut n = 2;
+                    while existing.iter().any(|p| p.key.eq_ignore_ascii_case(&k)) {
+                        k = format!("{base}{n}");
+                        n += 1;
+                    }
+                    k
                 }
-                k
+            };
+            let colour = match colour {
+                Some(c) => crate::colour_hex(c).ok_or_else(|| Error::Invalid(format!("unknown colour: {c}")))?,
+                // The next colour nobody has yet, so projects are told apart at a glance.
+                None => COLOURS
+                    .iter()
+                    .map(|(_, hex)| *hex)
+                    .find(|hex| !existing.iter().any(|p| p.colour == *hex))
+                    .unwrap_or(COLOURS[existing.len() % COLOURS.len()].1)
+                    .to_string(),
+            };
+            self.conn.execute("INSERT INTO projects(name, key, colour, created_at) VALUES(?1, ?2, ?3, ?4)", params![name, key, colour, now()])?;
+            let id = self.conn.last_insert_rowid();
+            for (i, (status, kind)) in
+                [("To Do", StatusKind::Todo), ("In Progress", StatusKind::Started), ("In Review", StatusKind::Review), ("Done", StatusKind::Done)]
+                    .iter()
+                    .enumerate()
+            {
+                self.conn.execute(
+                    "INSERT INTO statuses(project_id, name, kind, position) VALUES(?1, ?2, ?3, ?4)",
+                    params![id, status, kind.as_i64(), (i as f64 + 1.0) * GAP],
+                )?;
             }
-        };
-        let colour = match colour {
-            Some(c) => crate::colour_hex(c).ok_or_else(|| Error::Invalid(format!("unknown colour: {c}")))?,
-            // The next colour nobody has yet, so projects are told apart at a glance.
-            None => COLOURS
-                .iter()
-                .map(|(_, hex)| *hex)
-                .find(|hex| !existing.iter().any(|p| p.colour == *hex))
-                .unwrap_or(COLOURS[existing.len() % COLOURS.len()].1)
-                .to_string(),
-        };
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute("INSERT INTO projects(name, key, colour, created_at) VALUES(?1, ?2, ?3, ?4)", params![name, key, colour, now()])?;
-        let id = tx.last_insert_rowid();
-        for (i, (status, kind)) in
-            [("To Do", StatusKind::Todo), ("In Progress", StatusKind::Started), ("In Review", StatusKind::Review), ("Done", StatusKind::Done)]
-                .iter()
-                .enumerate()
-        {
-            tx.execute(
-                "INSERT INTO statuses(project_id, name, kind, position) VALUES(?1, ?2, ?3, ?4)",
-                params![id, status, kind.as_i64(), (i as f64 + 1.0) * GAP],
-            )?;
-        }
-        tx.commit()?;
-        self.project(id)
+            self.project(id)
+        })
     }
 
     pub fn update_project(&self, id: Id, name: Option<&str>, key: Option<&str>, description: Option<&str>, colour: Option<&str>) -> Result<Project> {
-        let current = self.project(id)?;
-        if let Some(name) = name {
-            self.conn.execute("UPDATE projects SET name = ?1 WHERE id = ?2", params![clean_name("a project", name)?, id])?;
-        }
-        if let Some(key) = key {
-            let k = clean_key(key)?;
-            if !k.eq_ignore_ascii_case(&current.key) && self.projects()?.iter().any(|p| p.key.eq_ignore_ascii_case(&k)) {
-                return invalid(format!("another project already uses the key {k}"));
+        self.write(|| {
+            let current = self.project(id)?;
+            if let Some(name) = name {
+                self.conn.execute("UPDATE projects SET name = ?1 WHERE id = ?2", params![clean_name("a project", name)?, id])?;
             }
-            self.conn.execute("UPDATE projects SET key = ?1 WHERE id = ?2", params![k, id])?;
-        }
-        if let Some(description) = description {
-            self.conn.execute("UPDATE projects SET description = ?1 WHERE id = ?2", params![description.trim(), id])?;
-        }
-        if let Some(colour) = colour {
-            let hex = crate::colour_hex(colour).ok_or_else(|| Error::Invalid(format!("unknown colour: {colour}")))?;
-            self.conn.execute("UPDATE projects SET colour = ?1 WHERE id = ?2", params![hex, id])?;
-        }
-        self.project(id)
+            if let Some(key) = key {
+                let k = clean_key(key)?;
+                if !k.eq_ignore_ascii_case(&current.key) && self.projects()?.iter().any(|p| p.key.eq_ignore_ascii_case(&k)) {
+                    return invalid(format!("another project already uses the key {k}"));
+                }
+                self.conn.execute("UPDATE projects SET key = ?1 WHERE id = ?2", params![k, id])?;
+            }
+            if let Some(description) = description {
+                self.conn.execute("UPDATE projects SET description = ?1 WHERE id = ?2", params![description.trim(), id])?;
+            }
+            if let Some(colour) = colour {
+                let hex = crate::colour_hex(colour).ok_or_else(|| Error::Invalid(format!("unknown colour: {colour}")))?;
+                self.conn.execute("UPDATE projects SET colour = ?1 WHERE id = ?2", params![hex, id])?;
+            }
+            self.project(id)
+        })
     }
 
     /// Gives a project a picture for its tile, from the bytes of a picture file (PNG, JPEG, ICO,
     /// BMP or SVG), or takes the picture away so the tile shows its letters again.
     pub fn set_project_icon(&self, id: Id, picture: Option<&[u8]>) -> Result<Project> {
-        self.project(id)?;
+        // Read before the file is locked: a large picture takes a moment.
         let stored = picture.map(crate::icon::normalise).transpose().map_err(Error::Invalid)?;
-        self.conn.execute("UPDATE projects SET icon = ?1 WHERE id = ?2", params![stored, id])?;
-        self.project(id)
+        self.write(|| {
+            if self.conn.execute("UPDATE projects SET icon = ?1 WHERE id = ?2", params![stored, id])? == 0 {
+                return Err(Error::NotFound("project".into()));
+            }
+            self.project(id)
+        })
     }
 
     /// Deletes a project and everything in it.
     pub fn delete_project(&self, id: Id) -> Result<()> {
-        self.project(id)?;
-        let tx = self.conn.unchecked_transaction()?;
-        // Items point at statuses without a cascade, so they go first.
-        tx.execute("DELETE FROM items WHERE project_id = ?1", [id])?;
-        tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
-        tx.commit()?;
-        Ok(())
+        self.write(|| {
+            self.project(id)?;
+            // Items point at statuses without a cascade, so they go first.
+            self.conn.execute("DELETE FROM items WHERE project_id = ?1", [id])?;
+            self.conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+            Ok(())
+        })
     }
 
     // ─── Columns ───
@@ -411,77 +456,79 @@ impl Store {
     }
 
     pub fn create_status(&self, project_id: Id, name: &str, kind: StatusKind) -> Result<Status> {
-        let name = clean_name("a column", name)?;
-        let existing = self.statuses(project_id)?;
-        if existing.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
-            return invalid(format!("there is already a column called {name}"));
-        }
-        let position = existing.last().map_or(GAP, |s| s.position + GAP);
-        self.conn
-            .execute("INSERT INTO statuses(project_id, name, kind, position) VALUES(?1, ?2, ?3, ?4)", params![project_id, name, kind.as_i64(), position])?;
-        self.status(self.conn.last_insert_rowid())
+        self.write(|| {
+            let name = clean_name("a column", name)?;
+            let existing = self.statuses(project_id)?;
+            if existing.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+                return invalid(format!("there is already a column called {name}"));
+            }
+            let position = existing.last().map_or(GAP, |s| s.position + GAP);
+            self.conn
+                .execute("INSERT INTO statuses(project_id, name, kind, position) VALUES(?1, ?2, ?3, ?4)", params![project_id, name, kind.as_i64(), position])?;
+            self.status(self.conn.last_insert_rowid())
+        })
     }
 
     pub fn update_status(&self, id: Id, name: Option<&str>, kind: Option<StatusKind>) -> Result<Status> {
-        let current = self.status(id)?;
-        if let Some(name) = name {
-            let name = clean_name("a column", name)?;
-            if self.statuses(current.project_id)?.iter().any(|s| s.id != id && s.name.eq_ignore_ascii_case(&name)) {
-                return invalid(format!("there is already a column called {name}"));
+        self.write(|| {
+            let current = self.status(id)?;
+            if let Some(name) = name {
+                let name = clean_name("a column", name)?;
+                if self.statuses(current.project_id)?.iter().any(|s| s.id != id && s.name.eq_ignore_ascii_case(&name)) {
+                    return invalid(format!("there is already a column called {name}"));
+                }
+                self.conn.execute("UPDATE statuses SET name = ?1 WHERE id = ?2", params![name, id])?;
             }
-            self.conn.execute("UPDATE statuses SET name = ?1 WHERE id = ?2", params![name, id])?;
-        }
-        if let Some(kind) = kind {
-            let tx = self.conn.unchecked_transaction()?;
-            tx.execute("UPDATE statuses SET kind = ?1 WHERE id = ?2", params![kind.as_i64(), id])?;
-            // Items in a column that now counts as done are done, and the other way round.
-            if kind.is_closed() {
-                tx.execute("UPDATE items SET completed_at = ?1 WHERE status_id = ?2 AND completed_at IS NULL", params![now(), id])?;
-            } else {
-                tx.execute("UPDATE items SET completed_at = NULL WHERE status_id = ?1", [id])?;
+            if let Some(kind) = kind {
+                self.conn.execute("UPDATE statuses SET kind = ?1 WHERE id = ?2", params![kind.as_i64(), id])?;
+                // Items in a column that now counts as done are done, and the other way round.
+                if kind.is_closed() {
+                    self.conn.execute("UPDATE items SET completed_at = ?1 WHERE status_id = ?2 AND completed_at IS NULL", params![now(), id])?;
+                } else {
+                    self.conn.execute("UPDATE items SET completed_at = NULL WHERE status_id = ?1", [id])?;
+                }
             }
-            tx.commit()?;
-        }
-        self.status(id)
+            self.status(id)
+        })
     }
 
     /// Moves a column one place left (`-1`) or right (`1`).
     pub fn shift_status(&self, id: Id, direction: i32) -> Result<()> {
-        let current = self.status(id)?;
-        let all = self.statuses(current.project_id)?;
-        let Some(at) = all.iter().position(|s| s.id == id) else { return Ok(()) };
-        let to = at as i32 + direction.signum();
-        if to < 0 || to as usize >= all.len() {
-            return Ok(());
-        }
-        let other = &all[to as usize];
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute("UPDATE statuses SET position = ?1 WHERE id = ?2", params![other.position, id])?;
-        tx.execute("UPDATE statuses SET position = ?1 WHERE id = ?2", params![current.position, other.id])?;
-        tx.commit()?;
-        Ok(())
+        self.write(|| {
+            let current = self.status(id)?;
+            let all = self.statuses(current.project_id)?;
+            let Some(at) = all.iter().position(|s| s.id == id) else { return Ok(()) };
+            let to = at as i32 + direction.signum();
+            if to < 0 || to as usize >= all.len() {
+                return Ok(());
+            }
+            let other = &all[to as usize];
+            self.conn.execute("UPDATE statuses SET position = ?1 WHERE id = ?2", params![other.position, id])?;
+            self.conn.execute("UPDATE statuses SET position = ?1 WHERE id = ?2", params![current.position, other.id])?;
+            Ok(())
+        })
     }
 
     /// Deletes a column. Its items move to the column before it, or after when it was the first.
     pub fn delete_status(&self, id: Id) -> Result<()> {
-        let current = self.status(id)?;
-        let all = self.statuses(current.project_id)?;
-        if all.len() <= 1 {
-            return invalid("a project needs at least one column");
-        }
-        let at = all.iter().position(|s| s.id == id).unwrap_or(0);
-        let heir = if at > 0 { &all[at - 1] } else { &all[1] };
-        let tx = self.conn.unchecked_transaction()?;
-        let base: f64 = tx.query_row("SELECT COALESCE(MAX(position), 0) FROM items WHERE status_id = ?1", [heir.id], |r| r.get(0))?;
-        tx.execute("UPDATE items SET status_id = ?1, position = position + ?2 WHERE status_id = ?3", params![heir.id, base + GAP, id])?;
-        if heir.kind.is_closed() {
-            tx.execute("UPDATE items SET completed_at = ?1 WHERE status_id = ?2 AND completed_at IS NULL", params![now(), heir.id])?;
-        } else {
-            tx.execute("UPDATE items SET completed_at = NULL WHERE status_id = ?1", [heir.id])?;
-        }
-        tx.execute("DELETE FROM statuses WHERE id = ?1", [id])?;
-        tx.commit()?;
-        Ok(())
+        self.write(|| {
+            let current = self.status(id)?;
+            let all = self.statuses(current.project_id)?;
+            if all.len() <= 1 {
+                return invalid("a project needs at least one column");
+            }
+            let at = all.iter().position(|s| s.id == id).unwrap_or(0);
+            let heir = if at > 0 { &all[at - 1] } else { &all[1] };
+            let base: f64 = self.conn.query_row("SELECT COALESCE(MAX(position), 0) FROM items WHERE status_id = ?1", [heir.id], |r| r.get(0))?;
+            self.conn.execute("UPDATE items SET status_id = ?1, position = position + ?2 WHERE status_id = ?3", params![heir.id, base + GAP, id])?;
+            if heir.kind.is_closed() {
+                self.conn.execute("UPDATE items SET completed_at = ?1 WHERE status_id = ?2 AND completed_at IS NULL", params![now(), heir.id])?;
+            } else {
+                self.conn.execute("UPDATE items SET completed_at = NULL WHERE status_id = ?1", [heir.id])?;
+            }
+            self.conn.execute("DELETE FROM statuses WHERE id = ?1", [id])?;
+            Ok(())
+        })
     }
 
     // ─── Modules ───
@@ -494,13 +541,15 @@ impl Store {
     }
 
     pub fn create_module(&self, project_id: Id, name: &str) -> Result<Module> {
-        let name = clean_name("a module", name)?;
-        if let Some(m) = self.modules(project_id)?.into_iter().find(|m| m.name.eq_ignore_ascii_case(&name)) {
-            return Ok(m);
-        }
-        self.project(project_id)?;
-        self.conn.execute("INSERT INTO modules(project_id, name) VALUES(?1, ?2)", params![project_id, name])?;
-        Ok(Module { id: self.conn.last_insert_rowid(), project_id, name })
+        self.write(|| {
+            let name = clean_name("a module", name)?;
+            if let Some(m) = self.modules(project_id)?.into_iter().find(|m| m.name.eq_ignore_ascii_case(&name)) {
+                return Ok(m);
+            }
+            self.project(project_id)?;
+            self.conn.execute("INSERT INTO modules(project_id, name) VALUES(?1, ?2)", params![project_id, name])?;
+            Ok(Module { id: self.conn.last_insert_rowid(), project_id, name })
+        })
     }
 
     pub fn rename_module(&self, id: Id, name: &str) -> Result<()> {
@@ -530,38 +579,42 @@ impl Store {
     /// Creates a label, or returns the one with that name. Without a colour it takes the next
     /// one the project's labels haven't used.
     pub fn create_label(&self, project_id: Id, name: &str, colour: Option<&str>) -> Result<Label> {
-        let name = clean_name("a label", name)?;
-        let existing = self.labels(project_id)?;
-        if let Some(l) = existing.iter().find(|l| l.name.eq_ignore_ascii_case(&name)) {
-            return Ok(l.clone());
-        }
-        self.project(project_id)?;
-        let colour = match colour {
-            Some(c) => crate::colour_hex(c).ok_or_else(|| Error::Invalid(format!("unknown colour: {c}")))?,
-            None => {
-                // Start from red and walk the wheel, so the first labels look different from the project's own colour.
-                let order = [8, 2, 6, 4, 1, 7, 3, 0, 5, 9];
-                order
-                    .iter()
-                    .map(|&i| COLOURS[i].1)
-                    .find(|hex| !existing.iter().any(|l| l.colour == *hex))
-                    .unwrap_or(COLOURS[order[existing.len() % order.len()]].1)
-                    .to_string()
+        self.write(|| {
+            let name = clean_name("a label", name)?;
+            let existing = self.labels(project_id)?;
+            if let Some(l) = existing.iter().find(|l| l.name.eq_ignore_ascii_case(&name)) {
+                return Ok(l.clone());
             }
-        };
-        self.conn.execute("INSERT INTO labels(project_id, name, colour) VALUES(?1, ?2, ?3)", params![project_id, name, colour])?;
-        Ok(Label { id: self.conn.last_insert_rowid(), project_id, name, colour })
+            self.project(project_id)?;
+            let colour = match colour {
+                Some(c) => crate::colour_hex(c).ok_or_else(|| Error::Invalid(format!("unknown colour: {c}")))?,
+                None => {
+                    // Start from red and walk the wheel, so the first labels look different from the project's own colour.
+                    let order = [8, 2, 6, 4, 1, 7, 3, 0, 5, 9];
+                    order
+                        .iter()
+                        .map(|&i| COLOURS[i].1)
+                        .find(|hex| !existing.iter().any(|l| l.colour == *hex))
+                        .unwrap_or(COLOURS[order[existing.len() % order.len()]].1)
+                        .to_string()
+                }
+            };
+            self.conn.execute("INSERT INTO labels(project_id, name, colour) VALUES(?1, ?2, ?3)", params![project_id, name, colour])?;
+            Ok(Label { id: self.conn.last_insert_rowid(), project_id, name, colour })
+        })
     }
 
     pub fn update_label(&self, id: Id, name: Option<&str>, colour: Option<&str>) -> Result<()> {
-        if let Some(name) = name {
-            self.conn.execute("UPDATE labels SET name = ?1 WHERE id = ?2", params![clean_name("a label", name)?, id])?;
-        }
-        if let Some(colour) = colour {
-            let hex = crate::colour_hex(colour).ok_or_else(|| Error::Invalid(format!("unknown colour: {colour}")))?;
-            self.conn.execute("UPDATE labels SET colour = ?1 WHERE id = ?2", params![hex, id])?;
-        }
-        Ok(())
+        self.write(|| {
+            if let Some(name) = name {
+                self.conn.execute("UPDATE labels SET name = ?1 WHERE id = ?2", params![clean_name("a label", name)?, id])?;
+            }
+            if let Some(colour) = colour {
+                let hex = crate::colour_hex(colour).ok_or_else(|| Error::Invalid(format!("unknown colour: {colour}")))?;
+                self.conn.execute("UPDATE labels SET colour = ?1 WHERE id = ?2", params![hex, id])?;
+            }
+            Ok(())
+        })
     }
 
     pub fn delete_label(&self, id: Id) -> Result<()> {
@@ -673,9 +726,15 @@ impl Store {
     }
 
     fn log(&self, item: &Item, actor: &str, text: &str) -> Result<()> {
+        self.log_with(item, actor, text, None)
+    }
+
+    /// Records something that happened. `was` is the description it replaced, kept so that it can be
+    /// put back.
+    fn log_with(&self, item: &Item, actor: &str, text: &str, was: Option<&str>) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO activity(project_id, item_id, item_key, item_title, actor, text, created_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![item.project_id, item.id, item.key, item.title, actor, text, now()],
+            "INSERT INTO activity(project_id, item_id, item_key, item_title, actor, text, created_at, was) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![item.project_id, item.id, item.key, item.title, actor, text, now(), was],
         )?;
         Ok(())
     }
@@ -712,220 +771,346 @@ impl Store {
     }
 
     pub fn create_item(&self, new: NewItem, actor: &str) -> Result<Item> {
-        let title = clean_name("an item", &new.title)?;
-        self.project(new.project_id)?;
-        let status = match new.status_id {
-            Some(id) => self.own_status(new.project_id, id)?,
-            None => self.default_status(new.project_id)?,
-        };
-        if let Some(m) = new.module_id {
-            self.check_module(new.project_id, m)?;
-        }
-        self.check_labels(new.project_id, &new.labels)?;
-        let due = new.due.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(Self::check_due).transpose()?;
-        let t = now();
-        let tx = self.conn.unchecked_transaction()?;
-        let number: i64 =
-            tx.query_row("UPDATE projects SET next_number = next_number + 1 WHERE id = ?1 RETURNING next_number - 1", [new.project_id], |r| r.get(0))?;
-        let position: f64 = tx.query_row("SELECT COALESCE(MAX(position), 0) + ?2 FROM items WHERE status_id = ?1", params![status.id, GAP], |r| r.get(0))?;
-        tx.execute(
-            "INSERT INTO items(project_id, number, title, description, status_id, priority, kind, module_id, due, position, created_at, updated_at, completed_at) \
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
-            params![
-                new.project_id,
-                number,
-                title,
-                new.description.trim(),
-                status.id,
-                new.priority.unwrap_or(Priority::None).as_i64(),
-                new.kind.unwrap_or(Kind::Task).as_i64(),
-                new.module_id,
-                due,
-                position,
-                t,
-                status.kind.is_closed().then_some(t),
-            ],
-        )?;
-        let id = tx.last_insert_rowid();
-        for label in &new.labels {
-            tx.execute("INSERT OR IGNORE INTO item_labels(item_id, label_id) VALUES(?1, ?2)", params![id, label])?;
-        }
-        tx.commit()?;
-        let item = self.item(id)?;
-        self.log(&item, actor, &format!("created it in {}", status.name))?;
-        Ok(item)
+        self.write(|| {
+            let title = clean_name("an item", &new.title)?;
+            self.project(new.project_id)?;
+            let status = match new.status_id {
+                Some(id) => self.own_status(new.project_id, id)?,
+                None => self.default_status(new.project_id)?,
+            };
+            if let Some(m) = new.module_id {
+                self.check_module(new.project_id, m)?;
+            }
+            self.check_labels(new.project_id, &new.labels)?;
+            let due = new.due.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(Self::check_due).transpose()?;
+            let t = now();
+            let number: i64 =
+                self.conn.query_row("UPDATE projects SET next_number = next_number + 1 WHERE id = ?1 RETURNING next_number - 1", [new.project_id], |r| r.get(0))?;
+            let position: f64 = self.conn.query_row("SELECT COALESCE(MAX(position), 0) + ?2 FROM items WHERE status_id = ?1", params![status.id, GAP], |r| r.get(0))?;
+            self.conn.execute(
+                "INSERT INTO items(project_id, number, title, description, status_id, priority, kind, module_id, due, position, created_at, updated_at, completed_at) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+                params![
+                    new.project_id,
+                    number,
+                    title,
+                    new.description.trim(),
+                    status.id,
+                    new.priority.unwrap_or(Priority::None).as_i64(),
+                    new.kind.unwrap_or(Kind::Task).as_i64(),
+                    new.module_id,
+                    due,
+                    position,
+                    t,
+                    status.kind.is_closed().then_some(t),
+                ],
+            )?;
+            let id = self.conn.last_insert_rowid();
+            for label in &new.labels {
+                self.conn.execute("INSERT OR IGNORE INTO item_labels(item_id, label_id) VALUES(?1, ?2)", params![id, label])?;
+            }
+            let item = self.item(id)?;
+            self.log(&item, actor, &format!("created it in {}", status.name))?;
+            Ok(item)
+        })
     }
 
-    /// Changes the given fields and records each change in the item's history.
+    /// Creates several items in the order given: all of them, or none when one can't be made.
+    pub fn create_items(&self, new: Vec<NewItem>, actor: &str) -> Result<Vec<Item>> {
+        self.write(|| new.into_iter().map(|one| self.create_item(one, actor)).collect())
+    }
+
+    /// Changes the given fields and records each change in the item's history. All of it is saved,
+    /// or none of it.
     pub fn update_item(&self, id: Id, patch: ItemPatch, actor: &str) -> Result<Item> {
-        let before = self.item(id)?;
-        let mut notes: Vec<String> = Vec::new();
-        let tx = self.conn.unchecked_transaction()?;
-        if let Some(title) = &patch.title {
-            let title = clean_name("an item", title)?;
-            if title != before.title {
-                tx.execute("UPDATE items SET title = ?1 WHERE id = ?2", params![title, id])?;
-                notes.push(format!("renamed it from \"{}\"", before.title));
+        self.write(|| {
+            let before = self.item(id)?;
+            let mut notes: Vec<String> = Vec::new();
+            // The description that was replaced, and which note says so.
+            let mut replaced: Option<usize> = None;
+            if let Some(title) = &patch.title {
+                let title = clean_name("an item", title)?;
+                if title != before.title {
+                    self.conn.execute("UPDATE items SET title = ?1 WHERE id = ?2", params![title, id])?;
+                    notes.push(format!("renamed it from \"{}\"", before.title));
+                }
             }
-        }
-        if let Some(description) = &patch.description {
-            let description = description.trim();
-            if description != before.description {
-                tx.execute("UPDATE items SET description = ?1 WHERE id = ?2", params![description, id])?;
-                notes.push(if before.description.is_empty() {
-                    "added a description".into()
-                } else if description.is_empty() {
-                    "removed the description".into()
-                } else {
-                    "edited the description".into()
+            let description = match (&patch.description, &patch.edit) {
+                (Some(whole), None) => Some(whole.clone()),
+                (None, Some(edit)) => Some(edit.apply(&before.description)?),
+                (None, None) => None,
+                (Some(_), Some(_)) => return invalid("give the whole description or an edit to it, not both"),
+            };
+            if let Some(description) = &description {
+                let description = description.trim();
+                if description != before.description {
+                    if patch.description_was.as_ref().is_some_and(|was| *was != before.description) {
+                        return Err(Error::Stale);
+                    }
+                    self.conn.execute("UPDATE items SET description = ?1 WHERE id = ?2", params![description, id])?;
+                    if !before.description.is_empty() {
+                        replaced = Some(notes.len());
+                    }
+                    notes.push(if before.description.is_empty() {
+                        "added a description".into()
+                    } else if description.is_empty() {
+                        "removed the description".into()
+                    } else {
+                        "edited the description".into()
+                    });
+                }
+            }
+            if let Some(priority) = patch.priority
+                && priority != before.priority
+            {
+                self.conn.execute("UPDATE items SET priority = ?1 WHERE id = ?2", params![priority.as_i64(), id])?;
+                notes.push(format!("set priority to {} (was {})", priority.label(), before.priority.label()));
+            }
+            if let Some(kind) = patch.kind
+                && kind != before.kind
+            {
+                self.conn.execute("UPDATE items SET kind = ?1 WHERE id = ?2", params![kind.as_i64(), id])?;
+                notes.push(format!("changed its type to {} (was {})", kind.label(), before.kind.label()));
+            }
+            if let Some(module) = patch.module_id
+                && module != before.module_id
+            {
+                let name = module.map(|m| self.check_module(before.project_id, m)).transpose()?.map(|m| m.name);
+                self.conn.execute("UPDATE items SET module_id = ?1 WHERE id = ?2", params![module, id])?;
+                notes.push(match name {
+                    Some(n) => format!("moved it to module {n}"),
+                    None => "took it out of its module".into(),
                 });
             }
-        }
-        if let Some(priority) = patch.priority
-            && priority != before.priority
-        {
-            tx.execute("UPDATE items SET priority = ?1 WHERE id = ?2", params![priority.as_i64(), id])?;
-            notes.push(format!("set priority to {} (was {})", priority.label(), before.priority.label()));
-        }
-        if let Some(kind) = patch.kind
-            && kind != before.kind
-        {
-            tx.execute("UPDATE items SET kind = ?1 WHERE id = ?2", params![kind.as_i64(), id])?;
-            notes.push(format!("changed its type to {} (was {})", kind.label(), before.kind.label()));
-        }
-        if let Some(module) = patch.module_id
-            && module != before.module_id
-        {
-            let name = module.map(|m| self.check_module(before.project_id, m)).transpose()?.map(|m| m.name);
-            tx.execute("UPDATE items SET module_id = ?1 WHERE id = ?2", params![module, id])?;
-            notes.push(match name {
-                Some(n) => format!("moved it to module {n}"),
-                None => "took it out of its module".into(),
-            });
-        }
-        if let Some(due) = &patch.due {
-            let due = due.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(Self::check_due).transpose()?;
-            if due != before.due {
-                tx.execute("UPDATE items SET due = ?1 WHERE id = ?2", params![due, id])?;
-                notes.push(match (&due, &before.due) {
-                    (Some(d), Some(was)) => format!("changed the due date to {d} (was {was})"),
-                    (Some(d), None) => format!("set the due date to {d}"),
-                    _ => "removed the due date".into(),
-                });
-            }
-        }
-        if let Some(labels) = &patch.labels {
-            let mut wanted = labels.clone();
-            wanted.sort_unstable();
-            wanted.dedup();
-            let mut had = before.labels.clone();
-            had.sort_unstable();
-            if wanted != had {
-                let known = self.labels(before.project_id)?;
-                let name = |id: &Id| known.iter().find(|l| l.id == *id).map(|l| l.name.clone());
-                if wanted.iter().any(|l| name(l).is_none()) {
-                    return Err(Error::NotFound("label".into()));
-                }
-                tx.execute("DELETE FROM item_labels WHERE item_id = ?1", [id])?;
-                for l in &wanted {
-                    tx.execute("INSERT INTO item_labels(item_id, label_id) VALUES(?1, ?2)", params![id, l])?;
-                }
-                let added: Vec<String> = wanted.iter().filter(|l| !had.contains(l)).filter_map(name).collect();
-                let removed: Vec<String> = had.iter().filter(|l| !wanted.contains(l)).filter_map(name).collect();
-                if !added.is_empty() {
-                    notes.push(format!("added {} {}", if added.len() == 1 { "label" } else { "labels" }, added.join(", ")));
-                }
-                if !removed.is_empty() {
-                    notes.push(format!("removed {} {}", if removed.len() == 1 { "label" } else { "labels" }, removed.join(", ")));
+            if let Some(due) = &patch.due {
+                let due = due.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(Self::check_due).transpose()?;
+                if due != before.due {
+                    self.conn.execute("UPDATE items SET due = ?1 WHERE id = ?2", params![due, id])?;
+                    notes.push(match (&due, &before.due) {
+                        (Some(d), Some(was)) => format!("changed the due date to {d} (was {was})"),
+                        (Some(d), None) => format!("set the due date to {d}"),
+                        _ => "removed the due date".into(),
+                    });
                 }
             }
-        }
-        if !notes.is_empty() {
-            tx.execute("UPDATE items SET updated_at = ?1 WHERE id = ?2", params![now(), id])?;
-        }
-        tx.commit()?;
-        if let Some(status_id) = patch.status_id
-            && status_id != before.status_id
-        {
-            self.move_item(id, status_id, None, actor)?;
-        }
-        let item = self.item(id)?;
-        for note in notes {
-            self.log(&item, actor, &note)?;
-        }
-        Ok(item)
+            if patch.labels.is_some() || !patch.add_labels.is_empty() || !patch.remove_labels.is_empty() {
+                // Added to and taken from the labels it has now, not the ones it had when the caller
+                // last looked.
+                let mut wanted = patch.labels.as_ref().unwrap_or(&before.labels).clone();
+                wanted.extend(&patch.add_labels);
+                wanted.retain(|l| !patch.remove_labels.contains(l));
+                wanted.sort_unstable();
+                wanted.dedup();
+                let mut had = before.labels.clone();
+                had.sort_unstable();
+                if wanted != had {
+                    let known = self.labels(before.project_id)?;
+                    let name = |id: &Id| known.iter().find(|l| l.id == *id).map(|l| l.name.clone());
+                    if wanted.iter().any(|l| name(l).is_none()) {
+                        return Err(Error::NotFound("label".into()));
+                    }
+                    self.conn.execute("DELETE FROM item_labels WHERE item_id = ?1", [id])?;
+                    for l in &wanted {
+                        self.conn.execute("INSERT INTO item_labels(item_id, label_id) VALUES(?1, ?2)", params![id, l])?;
+                    }
+                    let added: Vec<String> = wanted.iter().filter(|l| !had.contains(l)).filter_map(name).collect();
+                    let removed: Vec<String> = had.iter().filter(|l| !wanted.contains(l)).filter_map(name).collect();
+                    if !added.is_empty() {
+                        notes.push(format!("added {} {}", if added.len() == 1 { "label" } else { "labels" }, added.join(", ")));
+                    }
+                    if !removed.is_empty() {
+                        notes.push(format!("removed {} {}", if removed.len() == 1 { "label" } else { "labels" }, removed.join(", ")));
+                    }
+                }
+            }
+            if !notes.is_empty() {
+                self.conn.execute("UPDATE items SET updated_at = ?1 WHERE id = ?2", params![now(), id])?;
+            }
+            if let Some(status_id) = patch.status_id
+                && status_id != before.status_id
+            {
+                self.move_item(id, status_id, None, actor)?;
+            }
+            let item = self.item(id)?;
+            for (n, note) in notes.iter().enumerate() {
+                self.log_with(&item, actor, note, (replaced == Some(n)).then_some(before.description.as_str()))?;
+            }
+            Ok(item)
+        })
     }
 
     /// Puts an item in a column, above the item `before` or at the end. Also how items are
     /// reordered within a column.
     pub fn move_item(&self, id: Id, status_id: Id, before: Option<Id>, actor: &str) -> Result<Item> {
-        let item = self.item(id)?;
-        let status = self.own_status(item.project_id, status_id)?;
-        let was = self.status(item.status_id)?;
-        let tx = self.conn.unchecked_transaction()?;
-        let neighbours = |tx: &Connection| -> rusqlite::Result<Vec<(Id, f64)>> {
-            let mut q = tx.prepare("SELECT id, position FROM items WHERE status_id = ?1 AND archived = 0 AND id != ?2 ORDER BY position, id")?;
-            q.query_map(params![status_id, id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
-        };
-        let place = |list: &[(Id, f64)]| -> f64 {
-            match before.and_then(|b| list.iter().position(|(other, _)| *other == b)) {
-                Some(0) => list[0].1 - GAP,
-                Some(at) => (list[at - 1].1 + list[at].1) / 2.0,
-                None => list.last().map_or(GAP, |(_, p)| p + GAP),
+        self.write(|| {
+            let item = self.item(id)?;
+            let status = self.own_status(item.project_id, status_id)?;
+            let was = self.status(item.status_id)?;
+            let neighbours = || -> rusqlite::Result<Vec<(Id, f64)>> {
+                let mut q = self.conn.prepare("SELECT id, position FROM items WHERE status_id = ?1 AND archived = 0 AND id != ?2 ORDER BY position, id")?;
+                q.query_map(params![status_id, id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+            };
+            let place = |list: &[(Id, f64)]| -> f64 {
+                match before.and_then(|b| list.iter().position(|(other, _)| *other == b)) {
+                    Some(0) => list[0].1 - GAP,
+                    Some(at) => (list[at - 1].1 + list[at].1) / 2.0,
+                    None => list.last().map_or(GAP, |(_, p)| p + GAP),
+                }
+            };
+            let mut list = neighbours()?;
+            let mut position = place(&list);
+            // Halving the gap between two cards runs out of room after about fifty drops in the
+            // same spot. Then the column is spaced out again.
+            if list.iter().any(|(_, p)| (p - position).abs() < 1e-6) {
+                for (n, (other, _)) in list.iter().enumerate() {
+                    self.conn.execute("UPDATE items SET position = ?1 WHERE id = ?2", params![(n as f64 + 1.0) * GAP, other])?;
+                }
+                list = neighbours()?;
+                position = place(&list);
             }
-        };
-        let mut list = neighbours(&tx)?;
-        let mut position = place(&list);
-        // Halving the gap between two cards runs out of room after about fifty drops in the
-        // same spot. Then the column is spaced out again.
-        if list.iter().any(|(_, p)| (p - position).abs() < 1e-6) {
-            for (n, (other, _)) in list.iter().enumerate() {
-                tx.execute("UPDATE items SET position = ?1 WHERE id = ?2", params![(n as f64 + 1.0) * GAP, other])?;
+            let t = now();
+            let changed_column = status_id != item.status_id;
+            if changed_column {
+                let completed = if status.kind.is_closed() { item.completed_at.or(Some(t)) } else { None };
+                self.conn.execute(
+                    "UPDATE items SET status_id = ?1, position = ?2, updated_at = ?3, completed_at = ?4 WHERE id = ?5",
+                    params![status_id, position, t, completed, id],
+                )?;
+            } else {
+                self.conn.execute("UPDATE items SET position = ?1 WHERE id = ?2", params![position, id])?;
             }
-            list = neighbours(&tx)?;
-            position = place(&list);
-        }
-        let t = now();
-        let changed_column = status_id != item.status_id;
-        if changed_column {
-            let completed = if status.kind.is_closed() { item.completed_at.or(Some(t)) } else { None };
-            tx.execute(
-                "UPDATE items SET status_id = ?1, position = ?2, updated_at = ?3, completed_at = ?4 WHERE id = ?5",
-                params![status_id, position, t, completed, id],
-            )?;
-        } else {
-            tx.execute("UPDATE items SET position = ?1 WHERE id = ?2", params![position, id])?;
-        }
-        tx.commit()?;
-        let item = self.item(id)?;
-        if changed_column {
-            self.log(&item, actor, &format!("moved it from {} to {}", was.name, status.name))?;
-        }
-        Ok(item)
+            let item = self.item(id)?;
+            if changed_column {
+                self.log(&item, actor, &format!("moved it from {} to {}", was.name, status.name))?;
+            }
+            Ok(item)
+        })
     }
 
     /// Archives an item (off the board, kept with its history) or brings it back.
     pub fn set_archived(&self, id: Id, archived: bool, actor: &str) -> Result<Item> {
-        let item = self.item(id)?;
-        if item.archived == archived {
-            return Ok(item);
+        self.write(|| {
+            let item = self.item(id)?;
+            if item.archived == archived {
+                return Ok(item);
+            }
+            self.conn.execute("UPDATE items SET archived = ?1, updated_at = ?2 WHERE id = ?3", params![archived as i64, now(), id])?;
+            if !archived {
+                // Back at the end of its column.
+                self.move_item(id, item.status_id, None, actor)?;
+            }
+            let item = self.item(id)?;
+            self.log(&item, actor, if archived { "archived it" } else { "restored it from the archive" })?;
+            Ok(item)
+        })
+    }
+
+    // ─── The inbox ───
+
+    /// Every item in any project that is waiting on the user, the latest first: the ones in a review
+    /// column, and the open ones labelled [`WAITING_LABEL`].
+    pub fn inbox(&self) -> Result<Vec<InboxItem>> {
+        let mut q = self.conn.prepare(&format!(
+            "SELECT {ITEM_COLUMNS}, s.kind, s.name, \
+                 COALESCE((SELECT MAX(a.created_at) FROM activity a WHERE a.item_id = i.id \
+                     AND (a.text LIKE 'moved it from %' OR a.text LIKE 'created it in %' OR a.text LIKE 'added label%{WAITING_LABEL}%')), i.created_at) AS since \
+             FROM items i JOIN projects p ON p.id = i.project_id JOIN statuses s ON s.id = i.status_id \
+             WHERE i.archived = 0 AND (s.kind = {review} OR (s.kind NOT IN ({done}, {cancelled}) AND EXISTS( \
+                 SELECT 1 FROM item_labels il JOIN labels l ON l.id = il.label_id WHERE il.item_id = i.id AND l.name = ?1 COLLATE NOCASE))) \
+             ORDER BY since DESC, i.id DESC",
+            review = StatusKind::Review.as_i64(),
+            done = StatusKind::Done.as_i64(),
+            cancelled = StatusKind::Cancelled.as_i64(),
+        ))?;
+        let rows = q
+            .query_map([WAITING_LABEL], |r| {
+                let ask = if StatusKind::from_i64(r.get(17)?) == StatusKind::Review { Ask::Review } else { Ask::Decision };
+                Ok(InboxItem { item: item_from(r)?, ask, status: r.get(18)?, since: r.get(19)? })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// What an item is waiting on the user for, and its project's labels that say it is.
+    fn asked(&self, item: &Item) -> Result<(Ask, Vec<Id>)> {
+        let waiting: Vec<Id> = self.labels(item.project_id)?.iter().filter(|l| item.labels.contains(&l.id) && l.is_waiting()).map(|l| l.id).collect();
+        match Ask::of(self.status(item.status_id)?.kind, !waiting.is_empty()).filter(|_| !item.archived) {
+            Some(ask) => Ok((ask, waiting)),
+            None => invalid(format!("{} isn't waiting on you any more", item.key)),
         }
-        self.conn.execute("UPDATE items SET archived = ?1, updated_at = ?2 WHERE id = ?3", params![archived as i64, now(), id])?;
-        if !archived {
-            // Back at the end of its column.
-            self.move_item(id, item.status_id, None, actor)?;
-        }
-        let item = self.item(id)?;
-        self.log(&item, actor, if archived { "archived it" } else { "restored it from the archive" })?;
-        Ok(item)
+    }
+
+    /// The user's yes. An item in review goes to the done column; a decision stays where it is, to be
+    /// worked on. Either way it stops waiting on them.
+    pub fn approve(&self, id: Id, actor: &str) -> Result<Approval> {
+        self.write(|| {
+            let before = self.item(id)?;
+            let (ask, remove_labels) = self.asked(&before)?;
+            let status_id = match ask {
+                Ask::Decision => None,
+                Ask::Review => Some(
+                    self.statuses(before.project_id)?
+                        .iter()
+                        .find(|s| s.kind == StatusKind::Done)
+                        .ok_or_else(|| Error::Invalid("this project has no column for done items to move it to".into()))?
+                        .id,
+                ),
+            };
+            self.log(&before, actor, "approved it")?;
+            let after = self.update_item(id, ItemPatch { status_id, remove_labels, ..Default::default() }, actor)?;
+            Ok(Approval { before, after })
+        })
+    }
+
+    /// Takes an approval back: the item returns to its place, waiting as it was.
+    pub fn undo_approval(&self, approval: &Approval, actor: &str) -> Result<Item> {
+        let before = &approval.before;
+        self.write(|| {
+            let now = self.item(before.id)?;
+            if now.status_id != approval.after.status_id || now.archived {
+                return invalid(format!("{} has been moved since", now.key));
+            }
+            self.log(&now, actor, "took the approval back")?;
+            let add_labels = before.labels.iter().filter(|l| !approval.after.labels.contains(l)).copied().collect();
+            self.update_item(before.id, ItemPatch { status_id: Some(before.status_id), add_labels, ..Default::default() }, actor)?;
+            self.conn.execute("UPDATE items SET position = ?1 WHERE id = ?2", params![before.position, before.id])?;
+            self.item(before.id)
+        })
+    }
+
+    /// The user's answer when it isn't a plain yes, left as a comment. An item in review goes back to
+    /// being worked on; a decision stays where it is. Either way it stops waiting on them.
+    pub fn send_back(&self, id: Id, words: &str, actor: &str) -> Result<Item> {
+        self.write(|| {
+            let item = self.item(id)?;
+            let (ask, remove_labels) = self.asked(&item)?;
+            let status_id = match ask {
+                Ask::Decision => None,
+                Ask::Review => {
+                    let all = self.statuses(item.project_id)?;
+                    let to = |kind| all.iter().find(|s| s.kind == kind);
+                    Some(
+                        to(StatusKind::Started)
+                            .or(to(StatusKind::Todo))
+                            .or(to(StatusKind::Backlog))
+                            .ok_or_else(|| Error::Invalid("this project has no column to send it back to".into()))?
+                            .id,
+                    )
+                }
+            };
+            self.add_comment(id, actor, words)?;
+            self.update_item(id, ItemPatch { status_id, remove_labels, ..Default::default() }, actor)
+        })
     }
 
     /// Deletes an item for good. Its history keeps the key and title.
     pub fn delete_item(&self, id: Id, actor: &str) -> Result<()> {
-        let item = self.item(id)?;
-        self.log(&item, actor, "deleted it")?;
-        self.conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
-        Ok(())
+        self.write(|| {
+            let item = self.item(id)?;
+            self.log(&item, actor, "deleted it")?;
+            self.conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
+            Ok(())
+        })
     }
 
     // ─── Comments and history ───
@@ -939,32 +1124,39 @@ impl Store {
     }
 
     pub fn add_comment(&self, item_id: Id, author: &str, body: &str) -> Result<Comment> {
-        let body = body.trim();
-        if body.is_empty() {
-            return invalid("a comment needs some text");
-        }
-        let item = self.item(item_id)?;
-        let t = now();
-        self.conn.execute("INSERT INTO comments(item_id, author, body, created_at) VALUES(?1, ?2, ?3, ?4)", params![item_id, author, body, t])?;
-        let id = self.conn.last_insert_rowid();
-        self.conn.execute("UPDATE items SET updated_at = ?1 WHERE id = ?2", params![t, item_id])?;
-        self.log(&item, author, "commented")?;
-        Ok(Comment { id, item_id, author: author.to_string(), body: body.to_string(), created_at: t })
+        self.write(|| {
+            let body = body.trim();
+            if body.is_empty() {
+                return invalid("a comment needs some text");
+            }
+            let item = self.item(item_id)?;
+            let t = now();
+            self.conn.execute("INSERT INTO comments(item_id, author, body, created_at) VALUES(?1, ?2, ?3, ?4)", params![item_id, author, body, t])?;
+            let id = self.conn.last_insert_rowid();
+            self.conn.execute("UPDATE items SET updated_at = ?1 WHERE id = ?2", params![t, item_id])?;
+            self.log(&item, author, "commented")?;
+            Ok(Comment { id, item_id, author: author.to_string(), body: body.to_string(), created_at: t })
+        })
     }
 
     /// The latest things that happened in a project, newest first.
     pub fn activity(&self, project_id: Id, limit: usize) -> Result<Vec<Activity>> {
-        let mut q = self.conn.prepare(
-            "SELECT id, project_id, item_id, item_key, item_title, actor, text, created_at FROM activity WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2",
-        )?;
+        let mut q = self.conn.prepare(&format!("SELECT {ACTIVITY_COLUMNS} FROM activity WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2"))?;
         let rows = q.query_map(params![project_id, limit as i64], activity_from)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
+    /// The description that an edit in an item's history replaced.
+    pub fn replaced_text(&self, activity_id: Id) -> Result<String> {
+        self.conn
+            .query_row("SELECT was FROM activity WHERE id = ?1 AND was IS NOT NULL", [activity_id], |r| r.get(0))
+            .optional()?
+            .ok_or_else(|| Error::NotFound("that earlier description".into()))
+    }
+
     /// An item's history, oldest first.
     pub fn item_activity(&self, item_id: Id) -> Result<Vec<Activity>> {
-        let mut q =
-            self.conn.prepare("SELECT id, project_id, item_id, item_key, item_title, actor, text, created_at FROM activity WHERE item_id = ?1 ORDER BY id")?;
+        let mut q = self.conn.prepare(&format!("SELECT {ACTIVITY_COLUMNS} FROM activity WHERE item_id = ?1 ORDER BY id"))?;
         let rows = q.query_map([item_id], activity_from)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -1080,5 +1272,113 @@ mod tests {
         assert!(s.search("reset", 10).unwrap().is_empty());
         s.delete_project(p.id).unwrap();
         assert!(s.projects().unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_programs_never_lose_each_others_labels() {
+        let file = std::env::temp_dir().join(format!("lane-labels-{}.db", std::process::id()));
+        let gone = || ["", "-wal", "-shm"].map(|end| std::fs::remove_file(format!("{}{end}", file.display())));
+        let _ = gone();
+        let s = Store::open(&file).unwrap();
+        let p = s.create_project("Web", None, None).unwrap();
+        let item = add(&s, &p, "Busy");
+        let labels: Vec<Id> = (0..16).map(|n| s.create_label(p.id, &format!("L{n}"), None).unwrap().id).collect();
+        // Each agent has its own connection, and adds its labels while the others add theirs.
+        std::thread::scope(|scope| {
+            for mine in labels.chunks(4) {
+                let file = &file;
+                scope.spawn(move || {
+                    let s = Store::open(file).unwrap();
+                    for label in mine {
+                        s.update_item(item.id, ItemPatch { add_labels: vec![*label], ..Default::default() }, "Agent").unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(s.item(item.id).unwrap().labels, labels);
+        assert_eq!(s.item_activity(item.id).unwrap().len(), 17);
+        drop(s);
+        let _ = gone();
+    }
+
+    #[test]
+    fn a_change_is_saved_whole_or_not_at_all() {
+        let (s, p) = store();
+        let other = s.create_project("Other", None, None).unwrap();
+        let elsewhere = s.statuses(other.id).unwrap()[0].id;
+        let item = add(&s, &p, "Checkout");
+        // The move fails, so the new title isn't kept either.
+        assert!(s.update_item(item.id, ItemPatch { title: Some("New".into()), status_id: Some(elsewhere), ..Default::default() }, "You").is_err());
+        assert_eq!(s.item(item.id).unwrap(), item);
+        assert_eq!(s.item_activity(item.id).unwrap().len(), 1);
+        let draft = |title: &str| NewItem { project_id: p.id, title: title.into(), ..Default::default() };
+        assert!(s.create_items(vec![draft("A"), draft("B"), draft(" ")], "You").is_err());
+        assert_eq!(s.items(p.id, false).unwrap().len(), 1);
+        let made = s.create_items(vec![draft("A"), draft("B")], "You").unwrap();
+        assert_eq!((made[0].key.as_str(), made[1].key.as_str()), ("WS-2", "WS-3"));
+    }
+
+    #[test]
+    fn descriptions_are_edited_in_place_and_kept() {
+        let (s, p) = store();
+        let item = add(&s, &p, "Checkout");
+        let edit = |edit: TextEdit| s.update_item(item.id, ItemPatch { edit: Some(edit), ..Default::default() }, "Claude");
+        edit(TextEdit::Append("- [ ] Cart".into())).unwrap();
+        assert_eq!(edit(TextEdit::Append("- [ ] Pay".into())).unwrap().description, "- [ ] Cart\n\n- [ ] Pay");
+        let ticked = edit(TextEdit::Replace { from: "[ ] Pay".into(), to: "[x] Pay".into() }).unwrap();
+        assert_eq!(ticked.description, "- [ ] Cart\n\n- [x] Pay");
+        assert!(edit(TextEdit::Replace { from: "- [".into(), to: "".into() }).unwrap_err().to_string().contains("2 times"));
+        assert!(edit(TextEdit::Replace { from: "Refund".into(), to: "".into() }).is_err());
+
+        // A whole new text written from an old copy is turned away.
+        let whole = |was: &str| ItemPatch { description: Some("Rewritten".into()), description_was: Some(was.into()), ..Default::default() };
+        assert!(matches!(s.update_item(item.id, whole("- [ ] Cart"), "Codex"), Err(Error::Stale)));
+        s.update_item(item.id, whole(&ticked.description), "Codex").unwrap();
+        let history = s.item_activity(item.id).unwrap();
+        let last = history.last().unwrap();
+        assert_eq!((last.text.as_str(), last.keeps_text), ("edited the description", true));
+        assert_eq!(s.replaced_text(last.id).unwrap(), ticked.description);
+        assert!(!history[1].keeps_text && s.replaced_text(history[1].id).is_err());
+    }
+
+    #[test]
+    fn the_inbox_holds_what_waits_on_the_user_in_every_project() {
+        let (s, p) = store();
+        let q = s.create_project("Other", None, None).unwrap();
+        let cols = s.statuses(p.id).unwrap();
+        let waiting = s.create_label(q.id, "waiting on ME", None).unwrap();
+        let (a, b, c) = (add(&s, &p, "Review me"), add(&s, &q, "Decide me"), add(&s, &p, "Not yours"));
+        let label = |id: Id| s.update_item(id, ItemPatch { add_labels: vec![waiting.id], ..Default::default() }, "Claude").unwrap();
+        s.move_item(a.id, cols[2].id, None, "Claude").unwrap();
+        label(b.id);
+        let asks = || s.inbox().unwrap().into_iter().map(|i| (i.item.key, i.ask)).collect::<Vec<_>>();
+        assert_eq!(asks(), [("OTH-1".to_string(), Ask::Decision), ("WS-1".to_string(), Ask::Review)]);
+        assert!(s.approve(c.id, "You").is_err());
+
+        // A yes to finished work files it as done. It can be taken back.
+        let yes = s.approve(a.id, "You").unwrap();
+        assert_eq!(yes.after.status_id, cols[3].id);
+        assert_eq!(asks().len(), 1);
+        let back = s.undo_approval(&yes, "You").unwrap();
+        assert_eq!((back.status_id, back.position, back.completed_at), (cols[2].id, a.position.max(back.position), None));
+        assert_eq!(asks().len(), 2);
+        s.approve(a.id, "You").unwrap();
+        s.move_item(a.id, cols[0].id, None, "Claude").unwrap();
+        assert!(s.undo_approval(&yes, "You").is_err());
+
+        // A yes to a question leaves the item to be worked on.
+        let yes = s.approve(b.id, "You").unwrap();
+        assert_eq!((yes.after.status_id, yes.after.labels.len()), (b.status_id, 0));
+        assert!(asks().is_empty());
+        assert_eq!(s.undo_approval(&yes, "You").unwrap().labels, [waiting.id]);
+
+        // Anything else needs words.
+        assert!(s.send_back(b.id, "  ", "You").is_err());
+        assert_eq!(asks().len(), 1);
+        assert_eq!(s.send_back(b.id, "Use the blue one", "You").unwrap().status_id, b.status_id);
+        s.move_item(a.id, cols[2].id, None, "Claude").unwrap();
+        let sent = s.send_back(a.id, "The button is cut off", "You").unwrap();
+        assert_eq!((sent.status_id, sent.comments), (cols[1].id, 1));
+        assert!(asks().is_empty());
     }
 }

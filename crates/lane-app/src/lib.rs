@@ -6,6 +6,7 @@ mod ctrl;
 #[cfg(debug_assertions)]
 mod dev;
 mod md;
+mod repaint;
 mod tile;
 
 use std::path::{Path, PathBuf};
@@ -25,6 +26,11 @@ pub trait Shell {
     }
     /// Matches the window's frame (title bar, border) to the app's theme. Called after it shows.
     fn style_window(&self, window: &slint::Window, dark: bool, background: Rgb);
+    /// Calls `lost` whenever the system has thrown away what the window shows, before the window is
+    /// next drawn. `false` when the window doesn't exist yet: it is asked again later.
+    fn on_contents_lost(&self, _window: &slint::Window, _lost: Box<dyn Fn()>) -> bool {
+        true
+    }
     /// Brings the window to the front, restoring it if it was minimised.
     fn raise(&self, window: &slint::Window);
     /// Puts text on the clipboard. `false` when it couldn't.

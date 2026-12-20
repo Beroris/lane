@@ -62,7 +62,36 @@ export struct ProjectEntry {
     has-picture: bool,
 }
 
+// An item waiting on the user, in the inbox.
+export struct InboxRow {
+    id: int,
+    title: string,
+    // Its key, project and column.
+    about: string,
+    // Finished work to look at, rather than a question to answer.
+    review: bool,
+    priority: int,
+    due: string,
+    due-state: int,
+    when: string,
+    // Its project's tile.
+    colour: color,
+    letters: string,
+    ink: color,
+    picture: image,
+    has-picture: bool,
+}
+
+// A copy of the board that can be put back.
+export struct BackupRow {
+    title: string,
+    note: string,
+}
+
 export struct ActivityRow {
+    id: int,
+    // It replaced a description that can be put back.
+    keeps-text: bool,
     item-id: int,
     key: string,
     title: string,
@@ -159,11 +188,13 @@ export struct DetailData {
     created: string,
     updated: string,
     archived: bool,
+    // What it is waiting on the user for: 0 nothing, 1 an answer, 2 a look at finished work.
+    ask: int,
 }
 
 export global App {
     // ─── Shell ───
-    // 0 overview, 1 board, 2 list, 3 settings
+    // 0 overview, 1 board, 2 list, 3 settings, 4 inbox
     in-out property <int> page: 1;
     in-out property <bool> sidebar-hidden: false;
     in property <string> version;
@@ -196,6 +227,16 @@ export global App {
     callback module-menu(int, length, length);
     callback add-label();
     callback add-module();
+
+    // ─── Inbox ───
+    in property <[InboxRow]> inbox-decisions;
+    in property <[InboxRow]> inbox-reviews;
+    in property <int> inbox-count;
+    // 0 everything, 1 only what needs an answer, 2 only what is to be reviewed
+    in-out property <int> inbox-view;
+    callback approve(int);
+    // Asks what to say, then sends the item back with it.
+    callback send-back(int);
 
     // ─── Board and list ───
     in property <[ColumnData]> columns;
@@ -238,6 +279,8 @@ export global App {
     callback send-comment();
     // A checkbox in the description was clicked: the line it is on.
     callback toggle-check(int);
+    // Put back the description that a line of the history replaced.
+    callback put-back(int);
 
     // ─── New item ───
     in property <bool> composer-open;
@@ -256,6 +299,8 @@ export global App {
     in property <string> prompt-label1;
     in property <string> prompt-hint1;
     in-out property <string> prompt-text1;
+    // The first field takes several lines.
+    in property <bool> prompt-long;
     in property <bool> prompt-two;
     in property <string> prompt-label2;
     in property <string> prompt-hint2;
@@ -307,6 +352,8 @@ export global App {
     // "command", "json" or "path".
     callback copy(string);
     callback open-data-folder();
+    in property <[BackupRow]> backups;
+    callback restore-backup(int);
 
     // ─── Notice at the foot of the window ───
     in property <bool> notice-visible;
@@ -314,6 +361,9 @@ export global App {
     // 0 done, 1 warning, 2 failed
     in property <int> notice-kind;
     callback notice-dismissed();
+    // A button on the notice, such as "Undo". Empty for none.
+    in property <string> notice-action;
+    callback notice-acted();
 
     // A menu item was picked: its id and value.
     callback menu-chosen(string, int);

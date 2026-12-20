@@ -8,6 +8,7 @@ import { Sidebar } from "sidebar.slint";
 import { PageHeader } from "header.slint";
 import { BoardPage, DragGhost } from "board.slint";
 import { ListPage } from "list.slint";
+import { InboxPage } from "inbox.slint";
 import { DetailPanel } from "detail.slint";
 import { OverviewPage } from "overview.slint";
 import { SettingsPage } from "settings.slint";
@@ -118,6 +119,10 @@ export component MainWindow inherits Window {
             }
             if root.going {
                 root.going = false;
+                if e.text == "i" {
+                    App.navigate(4);
+                    return accept;
+                }
                 if e.text == "o" {
                     App.navigate(0);
                     return accept;
@@ -161,6 +166,7 @@ export component MainWindow inherits Window {
                 if App.has-project && App.page == 1: BoardPage { }
                 if App.has-project && App.page == 2: ListPage { }
                 if App.page == 3: SettingsPage { }
+                if App.has-project && App.page == 4: InboxPage { }
                 if App.detail-open && App.page != 3: DetailPanel {
                     x: parent.width - self.width;
                     y: 0;
@@ -208,6 +214,12 @@ export component MainWindow inherits Window {
                     color: Theme.text;
                     font-size: Theme.body;
                     overflow: elide;
+                }
+                if App.notice-action != "": Button {
+                    text: App.notice-action;
+                    kind: 3;
+                    height: 26px;
+                    clicked => { App.notice-acted(); }
                 }
                 IconButton {
                     icon: Icons.close;

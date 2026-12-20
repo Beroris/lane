@@ -8,6 +8,8 @@ component NavItem inherits Rectangle {
     in property <string> label;
     in property <string> keys;
     in property <int> index;
+    // Shown at the end, when there are any.
+    in property <int> count;
     property <bool> active: App.page == index;
     height: 32px;
     border-radius: Theme.radius-small;
@@ -40,6 +42,13 @@ component NavItem inherits Rectangle {
             text: root.keys;
             color: Theme.tertiary;
             font-size: Theme.tiny;
+            vertical-alignment: center;
+        }
+        if !(ta.has-hover && root.keys != "") && root.count > 0: Text {
+            text: root.count;
+            color: root.active ? Theme.text : Theme.secondary;
+            font-size: Theme.tiny;
+            font-weight: 500;
             vertical-alignment: center;
         }
     }
@@ -209,6 +218,10 @@ export component Sidebar inherits Rectangle {
                 clicked => { App.open-palette(); }
             }
         }
+        Rectangle { height: 6px; }
+
+        // From every project, so apart from the open one's pages.
+        NavItem { icon: Icons.inbox; label: "Inbox"; index: 4; keys: "G I"; count: App.inbox-count; }
         Rectangle { height: 6px; }
 
         NavItem { icon: Icons.overview; label: "Overview"; index: 0; keys: "G O"; }

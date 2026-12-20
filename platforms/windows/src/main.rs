@@ -9,6 +9,7 @@
 //! - `--quit`: ask a running copy to close, and wait for it (used by the installer).
 
 mod instance;
+mod repaint;
 mod shell;
 mod util;
 

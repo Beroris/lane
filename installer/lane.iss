@@ -185,7 +185,7 @@ begin
   end;
   if (CurUninstallStep = usPostUninstall) and DirExists(ExpandConstant('{userappdata}\{#AppName}')) and not UninstallSilent() then
   begin
-    if MsgBox('Also remove your Lane boards and settings?' #13#10#13#10 'Keep them if you might install Lane again. Every project and item is in them.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    if MsgBox('Also remove your Lane boards and settings?' #13#10#13#10 'Keep them if you might install Lane again. Every project, item and backup is in them.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{userappdata}\{#AppName}'), True, True, True);
   end;
 end;

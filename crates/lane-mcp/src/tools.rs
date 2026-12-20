@@ -1,11 +1,17 @@
 //! The tools an agent gets, and what each does to the store.
 
-use lane_core::{Id, Item, ItemPatch, Kind, Label, Module, NewItem, Priority, Project, Status, StatusKind, Store, dates};
+use std::collections::HashMap;
+
+use lane_core::{Error, Id, Item, ItemPatch, Kind, Label, Module, NewItem, Priority, Project, Status, StatusKind, Store, TextEdit, dates};
 use serde_json::{Map, Value, json};
 
 type Out = Result<Value, String>;
 
-const PROJECT_ARG: &str = "The project's key (WEB) or name. Can be left out when there is only one project, or to mean the project open in the app.";
+/// The description of each item as this agent last saw it, to tell when it is about to replace one
+/// that has been edited since.
+pub type Seen = HashMap<Id, String>;
+
+const PROJECT_ARG: &str = "The project's key (WEB) or name. Needed whenever there is more than one project.";
 
 fn schema(properties: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": properties, "required": required, "additionalProperties": false })
@@ -107,7 +113,7 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "create_items",
             "Create several items",
-            "Adds several items to one project in one go, in the order given. Use it when breaking work down into tasks.",
+            "Adds several items to one project in one go, in the order given: all of them, or none when one has a mistake. Use it when breaking work down into tasks.",
             schema(
                 json!({ "project": project, "items": { "type": "array", "minItems": 1, "maxItems": 50, "items": schema(Value::Object(item_fields()), &["title"]) } }),
                 &["items"],
@@ -125,6 +131,15 @@ pub fn definitions() -> Vec<Value> {
                         "key": key,
                         "add_labels": { "type": "array", "items": { "type": "string" }, "description": "Labels to add, keeping the others." },
                         "remove_labels": { "type": "array", "items": { "type": "string" }, "description": "Labels to take off." },
+                        "description": { "type": "string", "description": "Replaces the whole description, in Markdown. Read the item first: a description that has changed since you read it isn't replaced. To add to it or tick a box, use append_description or replace_in_description instead." },
+                        "append_description": { "type": "string", "description": "Markdown to add at the end of the description, keeping the rest." },
+                        "replace_in_description": {
+                            "type": "object",
+                            "properties": { "from": { "type": "string", "description": "Text that is in the description exactly once." }, "to": { "type": "string" } },
+                            "required": ["from", "to"],
+                            "additionalProperties": false,
+                            "description": "Replaces one passage of the description, keeping the rest. Tick a box with from \"- [ ] Write tests\" and to \"- [x] Write tests\"."
+                        },
                     }),
                 ),
                 &["key"],
@@ -259,7 +274,8 @@ impl Scope {
         })
     }
 
-    /// The project a tool call is about: named, or the only one, or the one open in the app.
+    /// The project a tool call is about: the one it names, or the only one there is. Never a guess:
+    /// work filed on the wrong board is hard to notice.
     fn pick(store: &Store, args: &Value) -> Result<Self, String> {
         let all = store.projects().map_err(fail)?;
         let listing = || all.iter().map(|p| format!("{} ({})", p.key, p.name)).collect::<Vec<_>>().join(", ");
@@ -271,10 +287,7 @@ impl Scope {
             None => match all.len() {
                 0 => return Err("there are no projects yet. Create one with create_project.".into()),
                 1 => all[0].clone(),
-                _ => {
-                    let open = store.setting("current_project").and_then(|v| v.parse::<Id>().ok());
-                    all.iter().find(|p| Some(p.id) == open).cloned().ok_or_else(|| format!("say which project. Projects: {}", listing()))?
-                }
+                _ => return Err(format!("say which project this is about, with \"project\". Projects: {}", listing())),
             },
         };
         Self::load(store, project)
@@ -402,7 +415,7 @@ fn new_item(scope: &Scope, args: &Value) -> Result<NewItem, String> {
     })
 }
 
-pub fn run(store: &Store, actor: &str, name: &str, args: &Value) -> Out {
+pub fn run(store: &Store, actor: &str, seen: &mut Seen, name: &str, args: &Value) -> Out {
     match name {
         "list_projects" => {
             let mut projects = Vec::new();
@@ -462,7 +475,9 @@ pub fn run(store: &Store, actor: &str, name: &str, args: &Value) -> Out {
         }
         "get_item" => {
             let item = store.item_by_key(need(args, "key")?).map_err(fail)?;
-            Scope::of_item(store, &item)?.full(store, &item)
+            let full = Scope::of_item(store, &item)?.full(store, &item)?;
+            seen.insert(item.id, item.description);
+            Ok(full)
         }
         "search_items" => {
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
@@ -484,7 +499,9 @@ pub fn run(store: &Store, actor: &str, name: &str, args: &Value) -> Out {
         "create_item" => {
             let scope = Scope::pick(store, args)?;
             let item = store.create_item(new_item(&scope, args)?, actor).map_err(fail)?;
-            Ok(scope.brief(&item))
+            let brief = scope.brief(&item);
+            seen.insert(item.id, item.description);
+            Ok(brief)
         }
         "create_items" => {
             let scope = Scope::pick(store, args)?;
@@ -492,33 +509,34 @@ pub fn run(store: &Store, actor: &str, name: &str, args: &Value) -> Out {
             if list.len() > 50 {
                 return Err("50 items at most in one call".into());
             }
-            // Check them all before creating any, so a mistake in the fifth doesn't leave four behind.
             let drafts =
                 list.iter().enumerate().map(|(n, one)| new_item(&scope, one).map_err(|e| format!("item {}: {e}", n + 1))).collect::<Result<Vec<_>, _>>()?;
-            let mut created = Vec::new();
-            for draft in drafts {
-                created.push(scope.brief(&store.create_item(draft, actor).map_err(fail)?));
-            }
+            let items = store.create_items(drafts, actor).map_err(fail)?;
+            let created: Vec<Value> = items.iter().map(|i| scope.brief(i)).collect();
+            seen.extend(items.into_iter().map(|i| (i.id, i.description)));
             Ok(json!({ "project": scope.project.key, "created": created }))
         }
         "update_item" => {
             let item = store.item_by_key(need(args, "key")?).map_err(fail)?;
             let scope = Scope::of_item(store, &item)?;
-            let mut labels = match names(args, "labels")? {
-                Some(l) => Some(scope.label_ids(&l)?),
-                None => None,
+            let ids = |field: &str| -> Result<Option<Vec<Id>>, String> { names(args, field)?.map(|l| scope.label_ids(&l)).transpose() };
+            let description = text(args, "description").map(str::to_string);
+            let edit = match (text(args, "append_description").filter(|t| !t.trim().is_empty()), args.get("replace_in_description").filter(|r| r.is_object())) {
+                (Some(_), Some(_)) => return Err("give append_description or replace_in_description, not both".into()),
+                (Some(more), None) => Some(TextEdit::Append(more.to_string())),
+                (None, Some(swap)) => Some(TextEdit::Replace {
+                    from: text(swap, "from").ok_or("\"from\" is required")?.to_string(),
+                    to: text(swap, "to").ok_or("\"to\" is required")?.to_string(),
+                }),
+                (None, None) => None,
             };
-            let add = names(args, "add_labels")?.map(|l| scope.label_ids(&l)).transpose()?.unwrap_or_default();
-            let remove = names(args, "remove_labels")?.map(|l| scope.label_ids(&l)).transpose()?.unwrap_or_default();
-            if !add.is_empty() || !remove.is_empty() {
-                let mut set = labels.unwrap_or_else(|| item.labels.clone());
-                set.extend(add);
-                set.retain(|l| !remove.contains(l));
-                labels = Some(set);
-            }
+            let known = seen.get(&item.id).cloned();
             let patch = ItemPatch {
                 title: text(args, "title").map(str::to_string),
-                description: text(args, "description").map(str::to_string),
+                // An agent that hasn't read the item may only fill in an empty description.
+                description_was: description.is_some().then(|| known.clone().unwrap_or_default()),
+                description: description.clone(),
+                edit: edit.clone(),
                 status_id: text(args, "status").filter(|s| !s.trim().is_empty()).map(|s| scope.status(s).map(|s| s.id)).transpose()?,
                 priority: text(args, "priority")
                     .map(|p| Priority::parse(p).ok_or_else(|| format!("unknown priority \"{p}\": use none, low, medium, high or urgent")))
@@ -526,9 +544,25 @@ pub fn run(store: &Store, actor: &str, name: &str, args: &Value) -> Out {
                 kind: text(args, "type").map(|k| Kind::parse(k).ok_or_else(|| format!("unknown type \"{k}\": use task, bug or feature"))).transpose()?,
                 module_id: text(args, "module").map(|m| if m.trim().is_empty() { Ok(None) } else { scope.module(m).map(|m| Some(m.id)) }).transpose()?,
                 due: text(args, "due").map(|d| Some(d.to_string()).filter(|d| !d.trim().is_empty())),
-                labels,
+                labels: ids("labels")?,
+                add_labels: ids("add_labels")?.unwrap_or_default(),
+                remove_labels: ids("remove_labels")?.unwrap_or_default(),
             };
-            let item = store.update_item(item.id, patch, actor).map_err(fail)?;
+            let item = store.update_item(item.id, patch, actor).map_err(|e| match e {
+                Error::Stale => format!(
+                    "nothing was changed: {} has a description that you haven't read, or that was edited since you read it. Read it with get_item and send the whole new text, or change part of it with append_description or replace_in_description.",
+                    item.key
+                ),
+                e => fail(e),
+            })?;
+            // What the agent now knows the description to say. Not when someone else's edit is in it.
+            let expected = match (&edit, known) {
+                (Some(edit), Some(known)) => edit.apply(&known).ok(),
+                _ => description,
+            };
+            if expected.is_some_and(|t| t.trim() == item.description) {
+                seen.insert(item.id, item.description.clone());
+            }
             Ok(scope.brief(&item))
         }
         "add_comment" => {

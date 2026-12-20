@@ -101,6 +101,18 @@ pub fn date_time(ts: i64) -> String {
     local(ts).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
+/// This moment for a file's name: "2026-12-06-184005123".
+pub(crate) fn file_stamp() -> String {
+    Local::now().format("%Y-%m-%d-%H%M%S%3f").to_string()
+}
+
+/// A moment as the day and time, in words for the last two days: "Today, 18:40", "Dec 4, 18:40".
+pub fn day_and_time(ts: i64) -> String {
+    let Some(d) = local(ts) else { return String::new() };
+    let (day, _) = due_label(&write(d.date_naive()), &today());
+    format!("{day}, {}", d.format("%H:%M"))
+}
+
 /// One month laid out for a calendar: its title and six weeks of days starting on Monday, each
 /// as `(date, day of the month, in this month)`.
 pub fn month_grid(year: i32, month: u32) -> (String, Vec<(String, u32, bool)>) {

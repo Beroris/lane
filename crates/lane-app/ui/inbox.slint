@@ -1,0 +1,208 @@
+import { Theme, Icons } from "theme.slint";
+import { App, InboxRow } from "state.slint";
+import { Icon, Button, StatusIcon, PriorityIcon, ProjectTile, Segmented, ScrollView } from "widgets.slint";
+import { PageHeader } from "header.slint";
+
+// An item waiting on the user. Its buttons take the place of its dates under the pointer; a click
+// anywhere else opens it.
+component Entry inherits Rectangle {
+    in property <InboxRow> entry;
+    property <bool> over: ta.has-hover || back.hovered || yes.hovered;
+    height: 52px;
+    border-radius: Theme.radius-small;
+    background: App.open-id == entry.id ? Theme.selection : ta.pressed ? Theme.pressed : over ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: entry.title + ", " + entry.about;
+    accessible-action-default => { App.open-item(entry.id); }
+    animate background { duration: Theme.quick; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right {
+                App.open-item(root.entry.id);
+                App.card-menu(root.entry.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => { App.open-item(root.entry.id); }
+    }
+    ProjectTile {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        colour: root.entry.colour;
+        letters: root.entry.letters;
+        ink: root.entry.ink;
+        picture: root.entry.picture;
+        has-picture: root.entry.has-picture;
+    }
+    // Laid out by hand: the title gives way to whatever is on its right.
+    property <length> side: over ? answers.width : facts.preferred-width;
+    Text {
+        x: 42px;
+        y: 8px;
+        width: max(40px, root.width - 42px - 12px - root.side - 16px);
+        height: 18px;
+        text: root.entry.title;
+        color: Theme.text;
+        font-size: Theme.body;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: 42px;
+        y: 26px;
+        width: max(40px, root.width - 42px - 12px - root.side - 16px);
+        height: 17px;
+        text: root.entry.about;
+        color: Theme.tertiary;
+        font-size: Theme.small;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    facts := HorizontalLayout {
+        visible: !root.over;
+        x: root.width - self.width - 12px;
+        width: self.preferred-width;
+        height: root.height;
+        spacing: 12px;
+        cross-axis-alignment: center;
+        if root.entry.priority > 0: PriorityIcon { level: root.entry.priority; ground: Theme.page; }
+        if root.entry.due != "": Text {
+            text: root.entry.due;
+            color: root.entry.due-state == 3 ? Theme.danger : root.entry.due-state == 2 ? Theme.warning : Theme.tertiary;
+            font-size: Theme.small;
+        }
+        Text {
+            text: root.entry.when;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+        }
+    }
+    answers := Rectangle {
+        visible: root.over;
+        x: root.width - self.width - 10px;
+        y: (root.height - self.height) / 2;
+        width: back.min-width + 6px + yes.min-width;
+        height: 30px;
+        back := Button {
+            x: 0;
+            y: 0;
+            width: self.min-width;
+            text: root.entry.review ? "Send back" : "Answer";
+            kind: 3;
+            clicked => { App.send-back(root.entry.id); }
+        }
+        yes := Button {
+            x: parent.width - self.width;
+            y: 0;
+            width: self.min-width;
+            text: "Approve";
+            icon: Icons.check;
+            clicked => { App.approve(root.entry.id); }
+        }
+    }
+}
+
+component Group inherits VerticalLayout {
+    in property <string> title;
+    in property <string> about;
+    in property <bool> review;
+    in property <[InboxRow]> entries;
+    spacing: 1px;
+    Rectangle {
+        height: 38px;
+        HorizontalLayout {
+            padding-left: 13px;
+            padding-right: 12px;
+            spacing: 9px;
+            cross-axis-alignment: center;
+            if root.review: StatusIcon { kind: 3; }
+            if !root.review: Icon { d: Icons.comment; size: 14px; color: Theme.warning; }
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.body;
+                font-weight: 600;
+            }
+            Text {
+                text: root.entries.length;
+                color: Theme.tertiary;
+                font-size: Theme.small;
+            }
+            Text {
+                text: root.about;
+                color: Theme.tertiary;
+                font-size: Theme.small;
+                horizontal-alignment: right;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+    }
+    for one in root.entries: Entry { entry: one; }
+    Rectangle { height: 14px; }
+}
+
+// Everything waiting on the user, from every project.
+export component InboxPage inherits Rectangle {
+    // The room the open item's panel leaves. Too little of it, and the list runs on underneath.
+    property <length> beside: self.width - 480px;
+    // With only one of the two kinds there is nothing to choose between.
+    property <bool> both: App.inbox-decisions.length > 0 && App.inbox-reviews.length > 0;
+    property <int> view: both ? App.inbox-view : 0;
+    VerticalLayout {
+        PageHeader {
+            title: "Inbox";
+            everywhere: true;
+            note: App.inbox-count == 0 ? "" : App.inbox-count == 1 ? "1 item" : App.inbox-count + " items";
+            if root.both && !App.detail-open: Segmented {
+                horizontal-stretch: 0;
+                options: ["All", "To answer  " + App.inbox-decisions.length, "To review  " + App.inbox-reviews.length];
+                selected <=> App.inbox-view;
+            }
+        }
+        if App.inbox-count == 0: Rectangle {
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                Text {
+                    text: "Nothing is waiting on you";
+                    color: Theme.text;
+                    font-size: Theme.heading;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Items in review show here, from every project, and so do the ones labelled Waiting on me.";
+                    color: Theme.secondary;
+                    font-size: Theme.body;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if App.inbox-count > 0: sv := ScrollView {
+            property <int> view: root.view;
+            changed view => { self.content-y = 0; }
+            content-width: self.visible-width;
+            content-height: groups.preferred-height;
+            groups := VerticalLayout {
+                x: 0;
+                width: App.detail-open && root.beside > 320px ? root.beside : sv.visible-width;
+                padding: 10px;
+                padding-top: 4px;
+                alignment: start;
+                if App.inbox-decisions.length > 0 && root.view != 2: Group {
+                    title: "Needs your answer";
+                    about: "Approve tells the agent to go ahead";
+                    entries: App.inbox-decisions;
+                }
+                if App.inbox-reviews.length > 0 && root.view != 1: Group {
+                    title: "To review";
+                    about: "Approve moves it to done";
+                    review: true;
+                    entries: App.inbox-reviews;
+                }
+            }
+        }
+    }
+}

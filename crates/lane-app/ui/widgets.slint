@@ -171,6 +171,7 @@ export component Button inherits Rectangle {
     in property <int> kind: 0;
     in property <bool> enabled: true;
     callback clicked;
+    out property <bool> hovered: ta.has-hover;
     forward-focus: fs;
     property <bool> keyed;
     height: 30px;
@@ -368,6 +369,49 @@ export component Field inherits Rectangle {
                 overflow: elide;
             }
         }
+    }
+}
+
+// The same for a few lines. Enter starts a new one; Ctrl Enter is done.
+export component LongField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> hint;
+    callback accepted();
+    callback escaped();
+    public function focus-me() { input.focus(); }
+    forward-focus: input;
+    min-height: max(88px, input.preferred-height + 18px);
+    border-radius: Theme.radius-small;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : lta.has-hover ? Theme.edge : transparent;
+    animate border-color { duration: Theme.quick; }
+    lta := TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    input := TextInput {
+        x: 10px;
+        y: 9px;
+        width: parent.width - 20px;
+        height: parent.height - 18px;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: Theme.body;
+        wrap: word-wrap;
+        single-line: false;
+        selection-background-color: Theme.accent-fill;
+        selection-foreground-color: Theme.text;
+        accessible-label: root.hint;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.escaped(); return accept; }
+            if e.text == Key.Return && e.modifiers.control { root.accepted(); return accept; }
+            reject
+        }
+    }
+    if root.text == "": Text {
+        x: 10px;
+        y: 9px;
+        text: root.hint;
+        color: Theme.tertiary;
+        font-size: Theme.body;
     }
 }
 
