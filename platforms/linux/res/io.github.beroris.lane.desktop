@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Lane
+GenericName=Project Board
+Comment=Keep projects as boards that your coding agents can use too
+Exec=lane
+Icon=io.github.beroris.lane
+Terminal=false
+Categories=Office;ProjectManagement;
+Keywords=kanban;board;tasks;issues;projects;
+StartupNotify=true
+StartupWMClass=io.github.beroris.lane
+SingleMainWindow=true
