@@ -9,7 +9,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use lane_core::dates::{self, Due};
-use lane_core::{Approval, Ask, Backup, COLOURS, Id, InboxItem, Item, ItemPatch, Kind, Label, Module, NewItem, Priority, Project, Status, StatusKind, Store};
+use lane_core::link::{How, Join, Status as SyncStatus, Target as Computer};
+use lane_core::{
+    Approval, Ask, Backup, COLOURS, Id, InboxItem, Item, ItemPatch, Kind, Label, Module, NewItem, Priority, Project, Restored, Status, StatusKind, Store,
+    SyncState,
+};
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::colour::{accent_for, color, hex_color, on_accent, rgb};
@@ -75,6 +79,11 @@ enum Prompt {
     SendBack(Id, Ask),
     /// Puts back the copy in `State::restoring`.
     Restore,
+    /// Turns sync on, with the computer named in the dialog.
+    Connect(Join),
+    /// Goes on with this board on both computers, or with the other one's.
+    Settle(Restored),
+    SyncOff,
 }
 
 /// A row of the palette, and what running it does.
@@ -130,6 +139,9 @@ struct State {
     backups: Vec<Backup>,
     /// The copy the question on screen is about. The list can change under it.
     restoring: Option<Backup>,
+    /// Which computer the board is synced with, and whether the user was told it needs them.
+    synced_as: Option<Option<String>>,
+    sync_told: bool,
     /// The day today's copy was last seen to.
     backed_up: String,
     /// Its archived ones, loaded while the archive is showing.
@@ -488,6 +500,8 @@ pub fn run(platform: Platform) -> Result<(), Box<dyn std::error::Error>> {
         approval: None,
         backups: Vec::new(),
         restoring: None,
+        synced_as: None,
+        sync_told: false,
         backed_up: String::new(),
         archived: Vec::new(),
         f_labels: BTreeSet::new(),
@@ -679,6 +693,9 @@ impl Ctrl {
         });
         bind!(self, app.on_restore_backup, |c, at| {
             c.ask_restore(at.max(0) as usize);
+        });
+        bind!(self, app.on_sync_act, |c, what| {
+            c.ask_sync(what.as_str());
         });
         bind!(self, app.on_notice_acted, |c| {
             c.undo_approval();
@@ -958,6 +975,7 @@ impl Ctrl {
         self.apply_theme();
         self.back_up();
         keep_keyboard(&ui);
+        self.show_sync();
         // On a screen with another scale the pictures are drawn again at its size.
         if self.tile_scale.get() != ui.window().scale_factor() {
             self.load_icons(&ui);
@@ -989,6 +1007,29 @@ impl Ctrl {
         // The cards are replaced, so a card being carried is let go.
         ui.global::<Drag>().set_active(false);
         let seen = self.store.data_version();
+        // A board that was replaced has other items under the same numbers: what was open is not
+        // what it was.
+        let synced_as = self.store.sync_state().ok().flatten().map(|s| s.id().to_string());
+        let replaced = {
+            let mut s = self.s.borrow_mut();
+            let replaced = s.synced_as.as_ref().is_some_and(|was| *was != synced_as) && synced_as.is_some();
+            s.synced_as = Some(synced_as);
+            if replaced {
+                s.detail = None;
+                s.approval = None;
+                // A half-written item keeps its text. What was picked for it was the old board's.
+                s.draft.status_id = 0;
+                s.draft.module_id = None;
+                s.draft.labels.clear();
+            }
+            replaced
+        };
+        if replaced {
+            // A question about one thing must not be answered about another.
+            self.close_menu();
+            self.close_prompt();
+            ui.global::<App>().set_cal_open(false);
+        }
         let projects = self.store.projects().unwrap_or_default();
         let inbox = self.store.inbox().unwrap_or_default();
         // Another program may have changed a project's picture. What this one does to a picture goes
@@ -1412,7 +1453,10 @@ impl Ctrl {
         let app = ui.global::<App>();
         app.set_page(page);
         match page {
-            SETTINGS => self.show_backups(),
+            SETTINGS => {
+                self.show_backups();
+                self.show_sync();
+            }
             _ => self.save("page", &page.to_string()),
         }
         if page == LIST {
@@ -2750,6 +2794,8 @@ impl Ctrl {
                 | Prompt::DescribeProject(_)
                 | Prompt::SendBack(..)
                 | Prompt::Restore
+                | Prompt::Settle(_)
+                | Prompt::SyncOff
                 | Prompt::None
         );
         if needs_name && first.is_empty() {
@@ -2837,6 +2883,33 @@ impl Ctrl {
                     self.show_backups();
                     said = Some("Backup restored".into());
                 }
+                Prompt::Connect(join) => {
+                    let computer = Computer::new(&first, join)?;
+                    self.flush_detail();
+                    computer.save(&self.data_dir)?;
+                    if let Err(why) = self.shell.keep_syncing(true) {
+                        Computer::remove(&self.data_dir);
+                        return Err(lane_core::Error::Invalid(why));
+                    }
+                }
+                Prompt::Settle(answer) => {
+                    self.flush_detail();
+                    match Computer::read(&self.data_dir) {
+                        // The computer that connects does it, on whichever of the two this is said.
+                        Some(computer) => {
+                            let join = Some(if answer == Restored::Keep { Join::Give } else { Join::Take });
+                            Computer { join, ..computer }.save(&self.data_dir)?;
+                        }
+                        None => self.store.sync_settle(answer)?,
+                    }
+                }
+                Prompt::SyncOff => {
+                    let stopped = self.shell.keep_syncing(false);
+                    Computer::remove(&self.data_dir);
+                    self.store.sync_off()?;
+                    stopped.map_err(lane_core::Error::Invalid)?;
+                    said = Some("Sync is off".into());
+                }
             }
             Ok(())
         })();
@@ -2846,6 +2919,7 @@ impl Ctrl {
                 // What was agreed to may have replaced the whole board, pictures too.
                 self.s.borrow_mut().seen = -1;
                 self.reload();
+                self.show_sync();
                 // A label or module made from a chooser goes straight onto what was being chosen for.
                 if let Some((target, field, id)) = then {
                     self.set_field(target, |f| {
@@ -3005,7 +3079,7 @@ impl Ctrl {
             .iter()
             .map(|b| BackupRow {
                 title: dates::day_and_time(b.made_at).into(),
-                note: format!("{}{}", what_it_holds(b), if b.before_restore { ", before a restore" } else { "" }).into(),
+                note: format!("{}{}", what_it_holds(b), if b.before_restore { ", before it was replaced" } else { "" }).into(),
             })
             .collect();
         publish(app.get_backups(), rows, |a, b| a.title == b.title, |m| app.set_backups(m));
@@ -3019,9 +3093,10 @@ impl Ctrl {
             Prompt::Restore,
             "Restore this backup?",
             &format!(
-                "Every project goes back to how it was then ({}): {}. What's on the board now is backed up first, so you can return to it.",
+                "Every project goes back to how it was then ({}): {}. What's on the board now is backed up first, so you can return to it.{}",
                 dates::day_and_time(copy.made_at),
-                what_it_holds(&copy)
+                what_it_holds(&copy),
+                if self.store.sync_state().ok().flatten().is_some() { " Sync then waits until you choose which board both computers get." } else { "" }
             ),
             None,
             None,
@@ -3029,6 +3104,82 @@ impl Ctrl {
             "Restore",
             true,
         );
+    }
+
+    /// Shows how sync is going, and says so once when it needs the user.
+    fn show_sync(&self) {
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        let computer = Computer::read(&self.data_dir);
+        let state = self.store.sync_state();
+        let on = computer.is_some() || !matches!(state, Ok(None));
+        let view = if on { sync_view(computer.as_ref(), state, SyncStatus::read(&self.data_dir), lane_core_now()) } else { SyncView::default() };
+        let tell = view.ask && !std::mem::replace(&mut self.s.borrow_mut().sync_told, view.ask);
+        app.set_sync_offered(self.shell.can_connect());
+        app.set_sync_own_projects(!self.s.borrow().projects.is_empty());
+        app.set_sync_on(on);
+        app.set_sync_kind(view.kind);
+        app.set_sync_ask(view.ask);
+        app.set_sync_title(view.title.into());
+        app.set_sync_note(view.note.into());
+        if tell {
+            self.notice("Sync is waiting for you: see Settings", 1);
+        }
+    }
+
+    fn ask_sync(&self, what: &str) {
+        let computer = Some(("The other computer, as ssh knows it", "me@my-pc", ""));
+        let own = !self.s.borrow().projects.is_empty();
+        let kept = "It is backed up first.";
+        match what {
+            "take" => {
+                let message = format!(
+                    "This computer gets the other one's board.{}",
+                    if own { format!(" The board here now is replaced. {kept}") } else { String::new() }
+                );
+                self.ask(Prompt::Connect(Join::Take), "Connect to another computer", &message, computer, None, None, "Connect", own);
+            }
+            "add" => self.ask(
+                Prompt::Connect(Join::Add),
+                "Combine two boards",
+                "Both computers get every project of both. Where two projects have the same key, the newer one gets another.",
+                computer,
+                None,
+                None,
+                "Combine",
+                false,
+            ),
+            "keep" => self.ask(
+                Prompt::Settle(Restored::Keep),
+                "Use this board on both computers?",
+                &format!("The other computer's board is replaced with this one. {kept}"),
+                None,
+                None,
+                None,
+                "Use this board",
+                true,
+            ),
+            "discard" => self.ask(
+                Prompt::Settle(Restored::Discard),
+                "Use the other computer's board?",
+                &format!("The board on this computer is replaced with the other one's. {kept}"),
+                None,
+                None,
+                None,
+                "Use the other board",
+                true,
+            ),
+            _ => self.ask(
+                Prompt::SyncOff,
+                "Turn off sync?",
+                "Both computers keep their board as it is, and changes no longer reach the other one.",
+                None,
+                None,
+                None,
+                "Turn off",
+                false,
+            ),
+        }
     }
 
     fn copy(self: &Rc<Self>, what: &str) {
@@ -3045,6 +3196,56 @@ impl Ctrl {
         } else {
             self.fail("Couldn't reach the clipboard");
         }
+    }
+}
+
+#[derive(Default)]
+struct SyncView {
+    title: String,
+    note: String,
+    /// 0 fine, 1 waiting, 2 needs the user.
+    kind: i32,
+    ask: bool,
+}
+
+/// What went wrong, written like the rest: errors start small and have no full stop.
+fn sentence(why: &str) -> String {
+    let mut rest = why.trim().trim_end_matches('.').chars();
+    rest.next().map_or(String::new(), |first| format!("{}{}.", first.to_uppercase(), rest.as_str()))
+}
+
+/// What Settings says about sync. `computer` is there on the one that connects.
+fn sync_view(computer: Option<&Computer>, state: lane_core::Result<Option<SyncState>>, status: Option<SyncStatus>, now: i64) -> SyncView {
+    let state = match state {
+        Ok(state) => state,
+        Err(e) => return SyncView { title: "Sync isn't working".into(), note: e.to_string(), kind: 2, ask: false },
+    };
+    let name = computer.map(|c| c.computer.clone()).or(state.as_ref().and_then(|s| s.with.clone())).unwrap_or_else(|| "the other computer".into());
+    let last = status.as_ref().and_then(|s| s.synced_at);
+    let since = last.map(|at| format!("Last in step: {}. ", dates::day_and_time(at))).unwrap_or_default();
+    let kept = "Changes are sent when it can be reached.";
+    let answered = computer.is_some_and(|c| c.join.is_some()) || state.as_ref().is_some_and(|s| matches!(s.restored, Restored::Keep | Restored::Discard));
+    let restored = state.as_ref().is_some_and(|s| s.restored == Restored::Ask);
+    let how = status.as_ref().map(|s| s.how);
+    let why = sentence(&status.map(|s| s.why).unwrap_or_default());
+    if !answered && (restored || how == Some(How::Ask)) {
+        let why = if why.is_empty() { "The board on this computer was restored from a backup.".into() } else { why };
+        return SyncView {
+            title: "Which board should both computers have?".into(),
+            note: format!("{why} Nothing is sent until you choose."),
+            kind: 2,
+            ask: true,
+        };
+    }
+    match how {
+        Some(How::Failed) => SyncView { title: "Sync isn't working".into(), note: why, kind: 2, ask: false },
+        Some(How::Away) => SyncView { title: format!("Can't reach {name}"), note: format!("{why} {since}{kept}").trim_start().into(), kind: 1, ask: false },
+        // It is noted every half a minute while they are connected.
+        Some(_) if !answered && last.is_some_and(|at| now - at < 90) => {
+            SyncView { title: format!("In step with {name}"), note: "Changes show on the other computer within a few seconds.".into(), kind: 0, ask: false }
+        }
+        Some(_) if !answered => SyncView { title: format!("Waiting for {name}"), note: format!("{since}{kept}"), kind: 1, ask: false },
+        _ => SyncView { title: format!("Connecting to {name}"), note: String::new(), kind: 1, ask: false },
     }
 }
 
@@ -3129,6 +3330,22 @@ mod tests {
         assert_eq!(plan(&[(1, ""), (2, ""), (3, "")], &[(3, ""), (1, ""), (2, "")]), [Add(0), Keep, Keep, Remove]);
         let (was, now): (Vec<_>, Vec<_>) = ((0..40).map(|n| (n, "")).collect(), (50..90).map(|n| (n, "")).collect());
         assert_eq!(steps(&was, &now, |a, b| a.0 == b.0), None);
+    }
+
+    #[test]
+    fn settings_say_how_sync_is_going() {
+        let pc = Computer { computer: "me@pc".into(), command: None, join: None };
+        let status = |how, at| Some(SyncStatus { how, synced_at: at, why: String::new() });
+        let view = |c, s| sync_view(Some(c), Ok(None), s, 1000);
+        assert_eq!(view(&pc, None).title, "Connecting to me@pc");
+        assert_eq!(view(&pc, status(How::Synced, Some(990))).title, "In step with me@pc");
+        // The program that keeps it so has stopped, or the computer slept.
+        assert_eq!(view(&pc, status(How::Synced, Some(100))).title, "Waiting for me@pc");
+        assert_eq!(view(&pc, status(How::Away, None)).title, "Can't reach me@pc");
+        assert!(view(&pc, status(How::Ask, None)).ask);
+        assert_eq!(sentence("no route to host"), "No route to host.");
+        // Answered, and about to be done.
+        assert!(!view(&Computer { join: Some(Join::Give), ..pc.clone() }, status(How::Ask, None)).ask);
     }
 
     #[test]

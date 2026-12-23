@@ -94,6 +94,46 @@ component CopyRow inherits Rectangle {
     }
 }
 
+// How sync is going. What it says can be an error from SSH, so it is shown in full.
+component SyncRow inherits Rectangle {
+    callback off();
+    min-height: max(54px, lay.preferred-height);
+    lay := HorizontalLayout {
+        spacing: 12px;
+        padding-top: 9px;
+        padding-bottom: 9px;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: App.sync-kind == 0 ? Theme.good : App.sync-kind == 1 ? Theme.tertiary : Theme.warning;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: App.sync-title;
+                color: Theme.text;
+                font-size: Theme.body;
+                wrap: word-wrap;
+            }
+            if App.sync-note != "": Text {
+                text: App.sync-note;
+                color: Theme.tertiary;
+                font-size: Theme.small;
+                wrap: word-wrap;
+            }
+        }
+        Button {
+            text: "Turn off…";
+            kind: 3;
+            clicked => { root.off(); }
+        }
+    }
+}
+
 // Text to paste somewhere else, with a button that copies it.
 component CodeBox inherits Rectangle {
     in property <string> text;
@@ -213,6 +253,43 @@ export component SettingsPage inherits Rectangle {
                     for copy[i] in App.backups: CopyRow {
                         entry: copy;
                         restore => { App.restore-backup(i); }
+                    }
+                }
+
+                Section {
+                    title: "Sync";
+                    about: "Keeps this board the same on two computers, over SSH. Either can be used while the other is off.";
+                    if !App.sync-on: Row {
+                        title: "Sync is off";
+                        note: App.sync-offered ? "Connects to a computer with Lane and an SSH server." : "Turn it on from Lane on a Linux computer, which connects to this one.";
+                        last: true;
+                        if App.sync-offered && App.sync-own-projects: Button {
+                            text: "Combine boards…";
+                            kind: 3;
+                            clicked => { App.sync-act("add"); }
+                        }
+                        if App.sync-offered: Button {
+                            text: "Connect…";
+                            clicked => { App.sync-act("take"); }
+                        }
+                    }
+                    if App.sync-on: SyncRow {
+                        off => { App.sync-act("off"); }
+                    }
+                    if App.sync-on && App.sync-ask: HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        padding-left: 20px;
+                        padding-top: 2px;
+                        padding-bottom: 12px;
+                        Button {
+                            text: "Use this board on both…";
+                            clicked => { App.sync-act("keep"); }
+                        }
+                        Button {
+                            text: "Use the other computer's…";
+                            clicked => { App.sync-act("discard"); }
+                        }
                     }
                 }
 

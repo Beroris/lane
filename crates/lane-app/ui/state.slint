@@ -396,6 +396,21 @@ export global App {
     in property <[BackupRow]> backups;
     callback restore-backup(int);
 
+    // Keeping the board the same on another computer.
+    // This computer can be the one that connects.
+    in property <bool> sync-offered;
+    in property <bool> sync-on;
+    in property <string> sync-title;
+    in property <string> sync-note;
+    // 0 fine, 1 waiting, 2 needs the user
+    in property <int> sync-kind;
+    // The user has to say which of the two boards to go on with.
+    in property <bool> sync-ask;
+    // This board has projects of its own, which joining would replace.
+    in property <bool> sync-own-projects;
+    // "take", "add", "keep", "discard" or "off".
+    callback sync-act(string);
+
     // ─── Notice at the foot of the window ───
     in property <bool> notice-visible;
     in property <string> notice;

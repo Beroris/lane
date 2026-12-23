@@ -10,7 +10,7 @@ use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::winit::window::{Theme, UserAttentionType, Window};
 
-use crate::portal;
+use crate::{portal, service};
 
 pub struct LinuxShell;
 
@@ -92,5 +92,13 @@ impl Shell for LinuxShell {
                 None
             }))
         });
+    }
+
+    fn can_connect(&self) -> bool {
+        true
+    }
+
+    fn keep_syncing(&self, on: bool) -> Result<(), String> {
+        service::set(on)
     }
 }

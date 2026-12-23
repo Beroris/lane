@@ -5,13 +5,18 @@
 mod backup;
 pub mod dates;
 pub mod icon;
+pub mod link;
 mod model;
 mod seed;
 mod store;
+mod sync;
+#[cfg(test)]
+mod sync_tests;
 
 pub use backup::Backup;
 pub use model::*;
 pub use store::{Error, Result, Store};
+pub use sync::{Restored, SyncState};
 
 /// Colours a project or label can take, as `(name, hex)`. Chosen to read on dark and light.
 pub const COLOURS: [(&str, &str); 10] = [

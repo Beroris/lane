@@ -43,6 +43,14 @@ pub trait Shell {
     /// Asks the user for a picture file, in the system's own dialog over the window. Returns at
     /// once; `done` gets the file, or `None` when they cancel, and may be called on any thread.
     fn pick_picture(&self, window: &slint::Window, done: Box<dyn FnOnce(Option<PathBuf>) + Send>);
+    /// Whether this computer can be the one that connects to another to sync.
+    fn can_connect(&self) -> bool {
+        false
+    }
+    /// Starts `lane sync` now and at every sign-in, or stops it.
+    fn keep_syncing(&self, _on: bool) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub struct Platform {

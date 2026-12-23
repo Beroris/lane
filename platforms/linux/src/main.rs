@@ -5,6 +5,8 @@
 //! - `mcp`: the MCP server, speaking JSON-RPC on standard input and output. Agents start it; it
 //!   needs no desktop and works whether or not the app is open. `--read-only` or `--read-and-add`
 //!   after it limits what they can do.
+//! - `sync`: keeps the board the same as another computer's, for as long as sync is on. The app
+//!   has the system run it. It starts `sync-serve` on the other computer.
 //! - `--quit`: ask a running copy to close, and wait for it.
 
 #[cfg(target_os = "linux")]
@@ -13,6 +15,8 @@ mod folders;
 mod instance;
 #[cfg(target_os = "linux")]
 mod portal;
+#[cfg(target_os = "linux")]
+mod service;
 #[cfg(target_os = "linux")]
 mod shell;
 
@@ -31,6 +35,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("mcp") => std::process::exit(serve_mcp(&args[1..])),
+        Some("sync-serve") => std::process::exit(serve_sync()),
+        Some("sync") => std::process::exit(sync()),
         Some("--quit") => {
             if instance::send("quit", 0) && !instance::wait_for_exit(10_000) {
                 eprintln!("lane: the running copy didn't close");
@@ -94,6 +100,35 @@ fn serve_mcp(limits: &[String]) -> i32 {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("lane: {e}");
+            1
+        }
+    }
+}
+
+/// Answers a computer that connected to sync. Returns the exit code.
+#[cfg(target_os = "linux")]
+fn serve_sync() -> i32 {
+    let dir = folders::data_dir();
+    let served = lane_core::Store::open(&dir.join("lane.db"))
+        .map_err(|e| format!("can't open the database: {e}"))
+        .and_then(|store| lane_core::link::serve(&store, &dir, std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| e.to_string()));
+    match served {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("lane: {e}");
+            1
+        }
+    }
+}
+
+/// Syncs until it is turned off. Returns the exit code: not 0 when it should be started again.
+#[cfg(target_os = "linux")]
+fn sync() -> i32 {
+    let dir = folders::data_dir();
+    match lane_core::Store::open(&dir.join("lane.db")) {
+        Ok(store) => lane_core::link::run(&store, &dir) as i32,
+        Err(e) => {
+            eprintln!("lane: can't open the database: {e}");
             1
         }
     }

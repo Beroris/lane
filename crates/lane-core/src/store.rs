@@ -286,7 +286,7 @@ impl Store {
     /// Carries out a change as one whole: everything in `change` is saved together, or none of it.
     /// The write lock is taken before `change` reads anything, so what it reads can't be altered by
     /// another program before it writes. Called inside another change, it becomes part of that one.
-    fn write<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn write<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
         if !self.conn.is_autocommit() {
             return change();
         }
@@ -739,7 +739,7 @@ impl Store {
 
     /// Records something that happened. `was` is the description it replaced, kept so that it can be
     /// put back.
-    fn log_with(&self, item: &Item, actor: &str, text: &str, was: Option<&str>) -> Result<()> {
+    pub(crate) fn log_with(&self, item: &Item, actor: &str, text: &str, was: Option<&str>) -> Result<()> {
         self.conn.execute(
             "INSERT INTO activity(project_id, item_id, item_key, item_title, actor, text, created_at, was) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![item.project_id, item.id, item.key, item.title, actor, text, now(), was],
@@ -917,8 +917,11 @@ impl Store {
                     if wanted.iter().any(|l| name(l).is_none()) {
                         return Err(Error::NotFound("label".into()));
                     }
-                    self.conn.execute("DELETE FROM item_labels WHERE item_id = ?1", [id])?;
-                    for l in &wanted {
+                    // Only what differs, so that sync sends only what the user changed.
+                    for l in had.iter().filter(|l| !wanted.contains(l)) {
+                        self.conn.execute("DELETE FROM item_labels WHERE item_id = ?1 AND label_id = ?2", params![id, l])?;
+                    }
+                    for l in wanted.iter().filter(|l| !had.contains(l)) {
                         self.conn.execute("INSERT INTO item_labels(item_id, label_id) VALUES(?1, ?2)", params![id, l])?;
                     }
                     let added: Vec<String> = wanted.iter().filter(|l| !had.contains(l)).filter_map(name).collect();
@@ -1131,7 +1134,7 @@ impl Store {
     // ─── Comments and history ───
 
     pub fn comments(&self, item_id: Id) -> Result<Vec<Comment>> {
-        let mut q = self.conn.prepare("SELECT id, item_id, author, body, created_at FROM comments WHERE item_id = ?1 ORDER BY id")?;
+        let mut q = self.conn.prepare("SELECT id, item_id, author, body, created_at FROM comments WHERE item_id = ?1 ORDER BY created_at, id")?;
         let rows = q
             .query_map([item_id], |r| Ok(Comment { id: r.get(0)?, item_id: r.get(1)?, author: r.get(2)?, body: r.get(3)?, created_at: r.get(4)? }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1156,7 +1159,7 @@ impl Store {
 
     /// The latest things that happened in a project, newest first.
     pub fn activity(&self, project_id: Id, limit: usize) -> Result<Vec<Activity>> {
-        let mut q = self.conn.prepare(&format!("SELECT {ACTIVITY_COLUMNS} FROM activity WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2"))?;
+        let mut q = self.conn.prepare(&format!("SELECT {ACTIVITY_COLUMNS} FROM activity WHERE project_id = ?1 ORDER BY created_at DESC, id DESC LIMIT ?2"))?;
         let rows = q.query_map(params![project_id, limit as i64], activity_from)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -1171,7 +1174,7 @@ impl Store {
 
     /// An item's history, oldest first.
     pub fn item_activity(&self, item_id: Id) -> Result<Vec<Activity>> {
-        let mut q = self.conn.prepare(&format!("SELECT {ACTIVITY_COLUMNS} FROM activity WHERE item_id = ?1 ORDER BY id"))?;
+        let mut q = self.conn.prepare(&format!("SELECT {ACTIVITY_COLUMNS} FROM activity WHERE item_id = ?1 ORDER BY created_at, id"))?;
         let rows = q.query_map([item_id], activity_from)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }

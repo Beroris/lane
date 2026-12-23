@@ -51,6 +51,13 @@ panic = "abort"
 [profile.release.package.lane-app]
 opt-level = "s"
 
+# For trying things out. Never installed or released.
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
 [profile.dev]
 opt-level = 1
 
