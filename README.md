@@ -177,11 +177,13 @@ Lane and an SSH server. Lane itself never listens on the network.
    command it may run in front of it:
 
    ```
-   restrict,command="\"C:\path\to\Lane.exe\" sync-serve" ssh-ed25519 AAAA...
+   restrict,from="192.168.1.0/24",command="C:\path\to\Lane.exe sync-serve" ssh-ed25519 AAAA...
    ```
 
-   On Windows, the file for an administrator's account is
-   `C:\ProgramData\ssh\administrators_authorized_keys`.
+   `from` is the network the key works on: change it to yours, or leave it out. A path with spaces
+   needs `\"` on both sides of it. On Windows, the file for an administrator's account is
+   `C:\ProgramData\ssh\administrators_authorized_keys`. Edit it from an elevated prompt and keep
+   its permissions, or the SSH server ignores it.
 3. Name that computer in `~/.ssh/config` on the Linux one, then run `ssh my-pc-lane` once in a
    terminal to accept its host key. It then waits without printing anything. Press `Ctrl C`.
 
