@@ -114,6 +114,14 @@ Agents can't delete anything, and a label or module they name has to exist alrea
 an error that lists the real ones instead of a new label. Whatever an agent does is recorded in
 the item's history under the name it connected with.
 
+To give an agent less, put one of these after `mcp`. The server then neither lists nor runs the
+other tools.
+
+| Option | Allows |
+| --- | --- |
+| `--read-only` | `list_projects`, `list_items`, `get_item` and `search_items` |
+| `--read-and-add` | The same, and `create_item` and `create_items` |
+
 ## The inbox
 
 It lists what needs you, from every project, the latest first:

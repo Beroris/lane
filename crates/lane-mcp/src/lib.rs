@@ -28,8 +28,49 @@ You cannot delete items: archive_item takes one off the board and restore_item b
 A project's tile shows letters from its name unless it has a picture; set_project_icon gives it one from a picture file, when the user asks. \
 The user sees every change in the app straight away, with your name in the item's history, so keep titles short and specific.";
 
+/// What a server lets its client do. The person who sets it up chooses, on the command line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    #[default]
+    Full,
+    /// Read the board and put new items on it, and change nothing that is there.
+    ReadAndAdd,
+    ReadOnly,
+}
+
+impl Access {
+    /// From what follows `mcp` on the command line. Anything unknown is an error: a misspelt limit
+    /// must not leave the client with none.
+    pub fn from_args(args: &[String]) -> Result<Self, String> {
+        match args {
+            [] => Ok(Access::Full),
+            [one] if one == "--read-only" => Ok(Access::ReadOnly),
+            [one] if one == "--read-and-add" => Ok(Access::ReadAndAdd),
+            _ => Err(format!("mcp takes --read-only or --read-and-add, not \"{}\"", args.join(" "))),
+        }
+    }
+
+    fn allows(self, tool: &str) -> bool {
+        match self {
+            Access::Full => true,
+            Access::ReadAndAdd => tools::READS.contains(&tool) || tools::ADDS.contains(&tool),
+            Access::ReadOnly => tools::READS.contains(&tool),
+        }
+    }
+
+    /// What the client is told about it, after the instructions everyone gets.
+    fn note(self) -> &'static str {
+        match self {
+            Access::Full => "",
+            Access::ReadAndAdd => " This connection can read the board and add items. It can't change what is there, whatever the lines above say.",
+            Access::ReadOnly => " This connection can only read the board, whatever the lines above say.",
+        }
+    }
+}
+
 pub struct Server {
     store: Store,
+    access: Access,
     /// Who the history says made each change: the connected client's name.
     actor: String,
     seen: tools::Seen,
@@ -38,8 +79,8 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(store: Store) -> Self {
-        Server { store, actor: "Agent".into(), seen: tools::Seen::new(), backed_up: String::new() }
+    pub fn new(store: Store, access: Access) -> Self {
+        Server { store, access, actor: "Agent".into(), seen: tools::Seen::new(), backed_up: String::new() }
     }
 
     /// Answers one message. `None` for notifications, which get no reply.
@@ -57,7 +98,7 @@ impl Server {
         let result = match method {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools::definitions() })),
+            "tools/list" => Ok(json!({ "tools": self.tools() })),
             "tools/call" => self.call(&params),
             _ => Err((-32601, format!("method not found: {method}"))),
         };
@@ -79,14 +120,23 @@ impl Server {
             "protocolVersion": version,
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": "lane", "title": "Lane", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": INSTRUCTIONS,
+            "instructions": format!("{INSTRUCTIONS}{}", self.access.note()),
         })
+    }
+
+    fn tools(&self) -> Vec<Value> {
+        let mut all = tools::definitions();
+        all.retain(|t| t["name"].as_str().is_some_and(|name| self.access.allows(name)));
+        all
     }
 
     fn call(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let name = params.get("name").and_then(Value::as_str).ok_or((-32602, "tools/call needs a tool name".to_string()))?;
         if !tools::exists(name) {
             return Err((-32602, format!("unknown tool: {name}")));
+        }
+        if !self.access.allows(name) {
+            return Err((-32602, format!("this connection isn't allowed to use {name}")));
         }
         let empty = json!({});
         let args = params.get("arguments").filter(|a| a.is_object()).unwrap_or(&empty);
@@ -136,8 +186,8 @@ fn client_name(name: &str) -> String {
 }
 
 /// Serves until the input closes, which is how a client ends the session.
-pub fn serve(store: Store, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    let mut server = Server::new(store);
+pub fn serve(store: Store, access: Access, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    let mut server = Server::new(store, access);
     for line in input.lines() {
         let line = line?;
         let line = line.trim();
@@ -179,7 +229,7 @@ mod tests {
 
     #[test]
     fn handshake_names_the_client() {
-        let mut s = Server::new(Store::in_memory().unwrap());
+        let mut s = Server::new(Store::in_memory().unwrap(), Access::Full);
         let reply = s
             .handle(&json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "claude-code", "version": "2.1" } } }))
             .unwrap();
@@ -199,8 +249,44 @@ mod tests {
     }
 
     #[test]
+    fn a_limited_client_gets_only_its_own_tools() {
+        let args = |list: &[&str]| Access::from_args(&list.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(args(&[]), Ok(Access::Full));
+        assert_eq!(args(&["--read-only"]), Ok(Access::ReadOnly));
+        assert_eq!(args(&["--read-and-add"]), Ok(Access::ReadAndAdd));
+        for wrong in [&["--readonly"][..], &["--read-only", "--read-and-add"], &[""]] {
+            assert!(args(wrong).is_err(), "{wrong:?}");
+        }
+
+        let everything: Vec<String> = tools::definitions().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        for (access, count) in [(Access::Full, everything.len()), (Access::ReadAndAdd, 6), (Access::ReadOnly, 4)] {
+            let store = Store::in_memory().unwrap();
+            store.create_project("Web", None, None).unwrap();
+            let mut s = Server::new(store, access);
+            let listed = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
+            let listed: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+            assert_eq!(listed.len(), count, "{access:?}");
+            // A tool that isn't listed is turned away as well, before it is given its arguments.
+            for name in &everything {
+                let reply = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": {} } })).unwrap();
+                assert_eq!(reply["error"].is_null(), listed.contains(&name.as_str()), "{access:?} {name}");
+            }
+            for tool in s.tools() {
+                let name = tool["name"].as_str().unwrap();
+                assert_eq!(tool["annotations"]["readOnlyHint"], tools::READS.contains(&name), "{name}");
+            }
+        }
+
+        let store = Store::in_memory().unwrap();
+        store.create_project("Web", None, None).unwrap();
+        let mut s = Server::new(store, Access::ReadAndAdd);
+        assert_eq!(ok(&mut s, "create_item", json!({ "title": "New" }))["key"], "WEB-1");
+        assert_eq!(ok(&mut s, "list_items", json!({}))["count"], 1);
+    }
+
+    #[test]
     fn an_agent_can_plan_and_move_work() {
-        let mut s = Server::new(Store::in_memory().unwrap());
+        let mut s = Server::new(Store::in_memory().unwrap(), Access::Full);
         s.actor = "Claude Code".into();
         let p = ok(&mut s, "create_project", json!({ "name": "URL Shortener" }));
         assert_eq!(p["key"], "US");
@@ -266,7 +352,7 @@ mod tests {
 
     #[test]
     fn with_several_projects_the_agent_has_to_say_which() {
-        let mut s = Server::new(Store::in_memory().unwrap());
+        let mut s = Server::new(Store::in_memory().unwrap(), Access::Full);
         ok(&mut s, "create_project", json!({ "name": "Web" }));
         let other = ok(&mut s, "create_project", json!({ "name": "Api" }));
         // The one open in the app is no hint about what the agent means.
@@ -288,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_description_edited_by_someone_else_is_not_replaced() {
-        let mut s = Server::new(Store::in_memory().unwrap());
+        let mut s = Server::new(Store::in_memory().unwrap(), Access::Full);
         ok(&mut s, "create_project", json!({ "name": "Web" }));
         ok(&mut s, "create_item", json!({ "title": "A", "description": "First" }));
         // Its own text it can rewrite, again and again.
@@ -314,7 +400,7 @@ mod tests {
     fn serves_one_reply_per_line() {
         let input = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\nnot json\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n";
         let mut out = Vec::new();
-        serve(Store::in_memory().unwrap(), &input[..], &mut out).unwrap();
+        serve(Store::in_memory().unwrap(), Access::Full, &input[..], &mut out).unwrap();
         let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["result"], json!({}));

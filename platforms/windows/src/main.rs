@@ -5,7 +5,8 @@
 //! Command line:
 //! - no arguments: the app. A second launch brings the running one forward.
 //! - `mcp`: the MCP server, speaking JSON-RPC on standard input and output. Agents start it; it
-//!   shows no window and works whether or not the app is open.
+//!   shows no window and works whether or not the app is open. `--read-only` or `--read-and-add`
+//!   after it limits what they can do.
 //! - `--quit`: ask a running copy to close, and wait for it (used by the installer).
 
 mod instance;
@@ -18,7 +19,7 @@ use std::rc::Rc;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("mcp") => std::process::exit(serve_mcp()),
+        Some("mcp") => std::process::exit(serve_mcp(&args[1..])),
         Some("--quit") => {
             if let Some(pid) = instance::send("quit", 0) {
                 instance::wait_for_exit(pid, 10_000);
@@ -49,7 +50,14 @@ fn main() {
 }
 
 /// Runs the MCP server until the client closes its end. Returns the exit code.
-fn serve_mcp() -> i32 {
+fn serve_mcp(limits: &[String]) -> i32 {
+    let access = match lane_mcp::Access::from_args(limits) {
+        Ok(access) => access,
+        Err(why) => {
+            eprintln!("lane: {why}");
+            return 2;
+        }
+    };
     let store = match lane_core::Store::open(&util::data_dir().join("lane.db")) {
         Ok(store) => store,
         Err(e) => {
@@ -57,7 +65,7 @@ fn serve_mcp() -> i32 {
             return 1;
         }
     };
-    match lane_mcp::serve(store, std::io::stdin().lock(), std::io::stdout().lock()) {
+    match lane_mcp::serve(store, access, std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("lane: {e}");

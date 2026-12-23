@@ -3,7 +3,8 @@
 //! Command line, the same as on Windows:
 //! - no arguments: the app. A second launch brings the running one forward.
 //! - `mcp`: the MCP server, speaking JSON-RPC on standard input and output. Agents start it; it
-//!   needs no desktop and works whether or not the app is open.
+//!   needs no desktop and works whether or not the app is open. `--read-only` or `--read-and-add`
+//!   after it limits what they can do.
 //! - `--quit`: ask a running copy to close, and wait for it.
 
 #[cfg(target_os = "linux")]
@@ -29,7 +30,7 @@ fn main() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("mcp") => std::process::exit(serve_mcp()),
+        Some("mcp") => std::process::exit(serve_mcp(&args[1..])),
         Some("--quit") => {
             if instance::send("quit", 0) && !instance::wait_for_exit(10_000) {
                 eprintln!("lane: the running copy didn't close");
@@ -74,7 +75,14 @@ fn fail(why: &dyn std::fmt::Display) -> ! {
 
 /// Runs the MCP server until the client closes its end. Returns the exit code.
 #[cfg(target_os = "linux")]
-fn serve_mcp() -> i32 {
+fn serve_mcp(limits: &[String]) -> i32 {
+    let access = match lane_mcp::Access::from_args(limits) {
+        Ok(access) => access,
+        Err(why) => {
+            eprintln!("lane: {why}");
+            return 2;
+        }
+    };
     let store = match lane_core::Store::open(&folders::data_dir().join("lane.db")) {
         Ok(store) => store,
         Err(e) => {
@@ -82,7 +90,7 @@ fn serve_mcp() -> i32 {
             return 1;
         }
     };
-    match lane_mcp::serve(store, std::io::stdin().lock(), std::io::stdout().lock()) {
+    match lane_mcp::serve(store, access, std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("lane: {e}");

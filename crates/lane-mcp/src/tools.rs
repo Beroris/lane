@@ -226,6 +226,11 @@ const NAMES: [&str; 14] = [
     "set_project_icon",
 ];
 
+/// The ones that leave the board as it is.
+pub const READS: [&str; 4] = ["list_projects", "list_items", "get_item", "search_items"];
+/// The ones that put new items on it.
+pub const ADDS: [&str; 2] = ["create_item", "create_items"];
+
 pub fn exists(name: &str) -> bool {
     NAMES.contains(&name)
 }
