@@ -109,7 +109,7 @@ component CodeBox inherits Rectangle {
         Text {
             text: root.text;
             color: Theme.text;
-            font-family: "Cascadia Mono";
+            font-family: Theme.mono;
             font-size: Theme.small;
             wrap: char-wrap;
             vertical-alignment: center;
@@ -192,7 +192,7 @@ export component SettingsPage inherits Rectangle {
                 Section {
                     title: "Data";
                     Row {
-                        title: "Everything is kept in one file on this PC";
+                        title: "Everything is kept in one file on this computer";
                         note: App.data-path;
                         Button {
                             text: "Copy path";

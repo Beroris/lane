@@ -1,7 +1,7 @@
 // Small building blocks, drawn to the app's own look rather than any stock style.
 
 import { Theme, Icons } from "theme.slint";
-import { Chip } from "state.slint";
+import { App, Chip, Keyboard } from "state.slint";
 
 export component Icon inherits Path {
     in property <string> d;
@@ -39,10 +39,47 @@ export component Shape inherits Path {
 }
 
 export component FocusRing inherits Rectangle {
-    in property <bool> show;
-    border-width: show ? 2px : 0px;
+    border-width: 2px;
     border-color: Theme.accent;
+    border-radius: Theme.radius-small;
     background: transparent;
+}
+
+// Lets a control be reached with Tab and pressed with Enter or Space. It goes on top of the control,
+// draws the ring while the keyboard is what brought it here, and leaves clicks to the control.
+export component Keyable inherits FocusScope {
+    // What it is part of, as in `Keyboard.layer`. Behind an open dialog it can't be reached.
+    in property <int> layer: 0;
+    in property <length> corner: Theme.radius-small;
+    callback pressed();
+    property <bool> keyed;
+    property <int> mark;
+    property <int> restore: Keyboard.restore;
+    changed restore => {
+        if restore != 0 && restore == mark {
+            self.focus();
+            keyed = true;
+        }
+    }
+    focus-on-click: false;
+    focus-on-tab-navigation: self.layer == Keyboard.layer;
+    focus-gained(r) => {
+        if r != FocusReason.window-activation { root.keyed = r == FocusReason.tab-navigation; }
+    }
+    // What the keys do, for a control that adds some of its own.
+    public function act(e: KeyEvent) -> EventResult {
+        if (e.text == Key.Return || e.text == " ") && !e.modifiers.control && !e.modifiers.alt {
+            Keyboard.last += 1;
+            root.mark = Keyboard.last;
+            Keyboard.opener = root.mark;
+            root.pressed();
+            if !Keyboard.covered { Keyboard.opener = 0; }
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
+    key-pressed(e) => { root.act(e) }
+    if root.has-focus && root.keyed: FocusRing { border-radius: root.corner; }
 }
 
 // What a column means: 0 backlog (dashed ring), 1 to do (ring), 2 in progress (half), 3 in
@@ -170,10 +207,11 @@ export component Button inherits Rectangle {
     in property <string> keys;
     in property <int> kind: 0;
     in property <bool> enabled: true;
+    in property <int> layer: 0;
     callback clicked;
     out property <bool> hovered: ta.has-hover;
-    forward-focus: fs;
-    property <bool> keyed;
+    out property <bool> focused: keyable.has-focus;
+    forward-focus: keyable;
     height: 30px;
     min-width: lay.preferred-width;
     // As wide as its words, unless whoever places it says otherwise.
@@ -220,17 +258,11 @@ export component Button inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    fs := FocusScope {
-        // The touch area takes clicks; a focus scope on top would swallow the first one to take focus.
-        focus-on-click: false;
-        focus-gained(r) => { root.keyed = r == FocusReason.tab-navigation; }
+    keyable := Keyable {
+        layer: root.layer;
         enabled: root.enabled;
-        key-pressed(e) => {
-            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
-            reject
-        }
+        pressed => { root.clicked(); }
     }
-    FocusRing { show: fs.has-focus && root.keyed; border-radius: root.border-radius; }
 }
 
 export component IconButton inherits Rectangle {
@@ -241,7 +273,9 @@ export component IconButton inherits Rectangle {
     in property <color> ink: Theme.tertiary;
     in property <length> size: 28px;
     in property <length> glyph: 15px;
+    in property <int> layer: 0;
     callback clicked;
+    forward-focus: keyable;
     // Where the button is in the window, for opening a menu under it.
     out property <length> left: self.absolute-position.x;
     out property <length> bottom: self.absolute-position.y + self.height;
@@ -263,6 +297,11 @@ export component IconButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+    keyable := Keyable {
+        layer: root.layer;
+        enabled: root.enabled;
+        pressed => { root.clicked(); }
     }
     if tip != "": Tooltip {
         Rectangle {
@@ -317,6 +356,10 @@ export component Segmented inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => { root.selected = i; root.changed(i); }
             }
+            Keyable {
+                corner: 4px;
+                pressed => { root.selected = i; root.changed(i); }
+            }
         }
     }
 }
@@ -325,6 +368,7 @@ export component Segmented inherits Rectangle {
 export component Field inherits Rectangle {
     in-out property <string> text;
     in property <string> hint;
+    in property <int> layer: 0;
     callback accepted();
     callback escaped();
     callback edited(string);
@@ -344,6 +388,7 @@ export component Field inherits Rectangle {
         padding-right: 10px;
         Rectangle {
             input := TextInput {
+                enabled: root.layer == Keyboard.layer;
                 text <=> root.text;
                 color: Theme.text;
                 font-size: Theme.body;
@@ -376,6 +421,7 @@ export component Field inherits Rectangle {
 export component LongField inherits Rectangle {
     in-out property <string> text;
     in property <string> hint;
+    in property <int> layer: 0;
     callback accepted();
     callback escaped();
     public function focus-me() { input.focus(); }
@@ -392,6 +438,7 @@ export component LongField inherits Rectangle {
         y: 9px;
         width: parent.width - 20px;
         height: parent.height - 18px;
+        enabled: root.layer == Keyboard.layer;
         text <=> root.text;
         color: Theme.text;
         font-size: Theme.body;
@@ -518,6 +565,25 @@ export component ScrollView inherits Rectangle {
     preferred-width: 100%;
     preferred-height: 100%;
 
+    // Scrolls just enough to show a row, given where its top is now in the window.
+    public function reveal(top: length, tall: length) {
+        let above = top - self.absolute-position.y;
+        if above < 4px {
+            self.content-y = min(0px, self.content-y - above + 4px);
+        } else if above + tall > self.visible-height - 4px {
+            self.content-y -= above + tall - self.visible-height + 4px;
+        }
+    }
+    // The same sideways, for something wide such as a column.
+    public function reveal-across(left: length, wide: length) {
+        let before = left - self.absolute-position.x;
+        if before < 10px {
+            self.content-x = min(0px, self.content-x - before + 10px);
+        } else if before + wide > self.visible-width - 10px {
+            self.content-x -= before + wide - self.visible-width + 10px;
+        }
+    }
+
     flick := Flickable {
         x: 0;
         y: 0;
@@ -545,6 +611,79 @@ export component ScrollView inherits Rectangle {
         maximum: flick.content-width - flick.width;
         page-size: flick.width;
         value <=> flick.content-x;
+    }
+}
+
+// The same for one long column of rows, as its only child a `for`. Only the rows in view exist, so a
+// board of several hundred items costs what is on screen. Slint knows it by this name. A row holds
+// its own gap below it, since nothing can stand between the rows.
+export component ListView inherits ScrollView {
+    // Scrolls to about where a row is that isn't drawn. Once it is, `reveal` puts it right.
+    public function seek(row: int, count: int) {
+        self.content-y = -clamp(self.content-height * row / max(1, count) - self.visible-height / 3, 0px, max(0px, self.content-height - self.visible-height));
+    }
+    @children
+}
+
+// Marks the item the arrow keys are on, and shows it if it is out of sight.
+export component Cursor inherits FocusRing {
+    // The row is there to be seen.
+    callback here();
+    callback menu();
+    property <int> asked: App.cursor-menu;
+    changed asked => { root.menu(); }
+    property <bool> settled;
+    // Its place is known only once it has been laid out.
+    Timer {
+        interval: 1ms;
+        running: !root.settled;
+        triggered => {
+            root.settled = true;
+            root.here();
+        }
+    }
+}
+
+// In place of what isn't there: what the state is, what to do about it, and perhaps a button.
+export component EmptyState inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> about;
+    alignment: center;
+    spacing: 6px;
+    HorizontalLayout {
+        alignment: center;
+        padding-bottom: 8px;
+        Rectangle {
+            width: 44px;
+            height: 44px;
+            border-radius: 12px;
+            background: Theme.raised;
+            Icon { d: root.icon; size: 20px; color: Theme.tertiary; weight: 1.5px; }
+        }
+    }
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: Theme.heading;
+        font-weight: 600;
+        horizontal-alignment: center;
+    }
+    HorizontalLayout {
+        alignment: center;
+        Text {
+            width: min(420px, root.width - 32px);
+            text: root.about;
+            color: Theme.secondary;
+            font-size: Theme.body;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    HorizontalLayout {
+        alignment: center;
+        padding-top: 10px;
+        @children
     }
 }
 

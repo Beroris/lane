@@ -32,6 +32,17 @@ impl Shell for LinuxShell {
         portal::motion()
     }
 
+    fn code_font(&self, found: Box<dyn FnOnce(String) + Send>) {
+        // "monospace" is a wish and not a font, and the interface needs one by name. Fontconfig, which
+        // every desktop has, knows which one it stands for here.
+        let _ = std::thread::Builder::new().name("lane-font".into()).spawn(move || {
+            let asked = Command::new("fc-match").args(["--format=%{family[0]}", "monospace"]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+            if let Some(name) = asked.ok().and_then(|o| String::from_utf8(o.stdout).ok()).filter(|name| !name.is_empty()) {
+                found(name);
+            }
+        });
+    }
+
     fn style_window(&self, window: &slint::Window, dark: bool, _background: Rgb) {
         // Desktops that draw the title bar themselves take dark or light, but no colour.
         window.with_winit_window(|w| w.set_theme(Some(if dark { Theme::Dark } else { Theme::Light })));

@@ -24,6 +24,9 @@ pub trait Shell {
     fn animations(&self) -> bool {
         true
     }
+    /// Looks up the font the system shows code in and gives `found` its name, on any thread.
+    /// Where there is one that is always there, the theme names it and this isn't needed.
+    fn code_font(&self, _found: Box<dyn FnOnce(String) + Send>) {}
     /// Matches the window's frame (title bar, border) to the app's theme. Called after it shows.
     fn style_window(&self, window: &slint::Window, dark: bool, background: Rgb);
     /// Calls `lost` whenever the system has thrown away what the window shows, before the window is

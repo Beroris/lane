@@ -56,6 +56,12 @@ GNOME, copying and pasting go through Xwayland, which is there unless it was rem
 | `Ctrl K` or `/` | Search and commands |
 | `C` | New item |
 | `G` then `I`, `O`, `B` or `L` | Go to the inbox, overview, board or list |
+| Arrows, `Home`, `End` | Move through the items on the board, list or inbox |
+| `Enter` | Open the item the arrows are on |
+| `Menu` or `Shift F10` | Its menu |
+| `Ctrl Shift` with an arrow | Carry it to another place or column on the board |
+| `Tab` | Go on to the open item, or through the buttons |
+| `Ctrl Z` | Undo what the notice at the foot of the window offers to |
 | `Ctrl 1` to `Ctrl 9` | Switch project |
 | `Ctrl B` | Show or hide the sidebar |
 | `Ctrl ,` | Settings |

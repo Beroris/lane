@@ -1,9 +1,9 @@
 import "../../../assets/fonts/GeistVariable.ttf";
 
 import { Theme, Icons } from "theme.slint";
-import { App, Drag } from "state.slint";
+import { App, Drag, Keyboard } from "state.slint";
 import { Menus, MenuHost, MenuEntry } from "menu.slint";
-import { Icon, IconButton, Button } from "widgets.slint";
+import { Icon, IconButton, Button, EmptyState } from "widgets.slint";
 import { Sidebar } from "sidebar.slint";
 import { PageHeader } from "header.slint";
 import { BoardPage, DragGhost } from "board.slint";
@@ -14,40 +14,77 @@ import { OverviewPage } from "overview.slint";
 import { SettingsPage } from "settings.slint";
 import { Composer, PromptDialog, CalendarPopup, Palette } from "dialogs.slint";
 
-export { App, Drag, Theme, Icons, Menus, MenuEntry }
+export { App, Drag, Keyboard, Theme, Icons, Menus, MenuEntry }
 
 // Shown when there are no projects at all.
 component NoProject inherits Rectangle {
     VerticalLayout {
         PageHeader { title: "Lane"; }
-        Rectangle {
-            VerticalLayout {
-                alignment: center;
-                spacing: 6px;
-                Text {
-                    text: "No projects yet";
-                    color: Theme.text;
-                    font-size: Theme.heading;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: "A project has its own board, labels, modules and colour.";
-                    color: Theme.secondary;
-                    font-size: Theme.body;
-                    horizontal-alignment: center;
-                }
-                Rectangle { height: 10px; }
-                HorizontalLayout {
-                    alignment: center;
-                    Button {
-                        text: "New project";
-                        icon: Icons.plus;
-                        kind: 1;
-                        clicked => { App.new-project(); }
-                    }
-                }
+        EmptyState {
+            icon: Icons.folder;
+            title: "No projects yet";
+            about: "A project has its own board, labels, modules and colour.";
+            Button {
+                text: "New project";
+                icon: Icons.plus;
+                kind: 1;
+                clicked => { App.new-project(); }
             }
+        }
+    }
+}
+
+// What just happened, at the foot of the window for a few seconds.
+component Notice inherits Rectangle {
+    // Drawn hidden for one frame, then rises in.
+    property <bool> ready;
+    out property <length> rise: ready ? 0px : 8px;
+    animate rise { duration: Theme.calm; easing: ease-out; }
+    Timer {
+        interval: 12ms;
+        running: !root.ready;
+        triggered => { root.ready = true; }
+    }
+    in property <length> room;
+    width: min(nlay.preferred-width, room);
+    height: 38px;
+    opacity: ready ? 1 : 0;
+    animate opacity { duration: Theme.calm; easing: ease-out; }
+    border-radius: Theme.radius;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.panel-edge;
+    drop-shadow-blur: 20px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: Theme.shadow;
+    nlay := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 6px;
+        spacing: 9px;
+        cross-axis-alignment: center;
+        Icon {
+            d: App.notice-kind == 0 ? Icons.check : App.notice-kind == 1 ? Icons.info : Icons.warning;
+            size: 15px;
+            color: App.notice-kind == 0 ? Theme.good : App.notice-kind == 1 ? Theme.warning : Theme.danger;
+        }
+        Text {
+            text: App.notice;
+            color: Theme.text;
+            font-size: Theme.body;
+            overflow: elide;
+        }
+        if App.notice-action != "": Button {
+            text: App.notice-action;
+            kind: 3;
+            height: 26px;
+            clicked => { App.notice-acted(); }
+        }
+        IconButton {
+            icon: Icons.close;
+            tip: "Dismiss";
+            size: 26px;
+            glyph: 13px;
+            clicked => { App.notice-dismissed(); }
         }
     }
 }
@@ -64,12 +101,22 @@ export component MainWindow inherits Window {
     min-height: 480px;
 
     // Something is open over the page and has the keyboard.
-    property <bool> overlay: App.composer-open || App.prompt-open || App.palette-open || App.cal-open || Menus.open;
+    property <bool> overlay: Keyboard.covered;
     // G was pressed: the next letter picks a page.
     property <bool> going;
     changed overlay => {
-        if !overlay { keys.focus(); }
+        if !overlay {
+            keys.focus();
+            Keyboard.give-back();
+        }
     }
+    // What had the keyboard may be gone with the page or the panel it was on.
+    property <int> page-now: App.page;
+    changed page-now => { if !overlay { keys.focus(); } }
+    property <bool> panel-now: App.detail-open;
+    changed panel-now => { if !panel-now && !overlay { keys.focus(); } }
+    property <int> asked-back: Keyboard.to-page;
+    changed asked-back => { keys.focus(); }
     Timer {
         interval: 1200ms;
         running: root.going;
@@ -80,8 +127,50 @@ export component MainWindow inherits Window {
         return text == "1" ? 0 : text == "2" ? 1 : text == "3" ? 2 : text == "4" ? 3 : text == "5" ? 4 : text == "6" ? 5 : text == "7" ? 6 : text == "8" ? 7 : text == "9" ? 8 : -1;
     }
 
+    // Opens the menu of the item the cursor is on.
+    function cursor-menu() {
+        if App.cursor-shown && App.cursor-id >= 0 {
+            Keyboard.by-key = true;
+            App.cursor-menu += 1;
+        }
+    }
+    // The name of an arrow key's way, or "" for another key.
+    pure function way(text: string) -> string {
+        return text == Key.UpArrow ? "up" : text == Key.DownArrow ? "down" : text == Key.LeftArrow ? "left" : text == Key.RightArrow ? "right" : "";
+    }
+
     keys := FocusScope {
+        changed has-focus => { Keyboard.on-page = self.has-focus; }
         key-pressed(e) => {
+            // The page has the keyboard, not something on it.
+            if self.has-focus && !e.modifiers.alt && !e.modifiers.meta {
+                if e.modifiers.control && e.modifiers.shift && root.way(e.text) != "" {
+                    App.cursor-carry(root.way(e.text));
+                    return accept;
+                }
+                if !e.modifiers.control {
+                    if root.way(e.text) != "" {
+                        App.cursor-move(root.way(e.text));
+                        return accept;
+                    }
+                    if e.text == Key.Home || e.text == Key.End || e.text == Key.PageUp || e.text == Key.PageDown {
+                        App.cursor-move(e.text == Key.Home ? "first" : e.text == Key.End ? "last" : e.text == Key.PageUp ? "page-up" : "page-down");
+                        return accept;
+                    }
+                    if e.text == Key.Return {
+                        App.cursor-open();
+                        return accept;
+                    }
+                    if e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {
+                        root.cursor-menu();
+                        return accept;
+                    }
+                    if e.text == Key.Tab && App.detail-open && App.page != 3 {
+                        Keyboard.to-panel += 1;
+                        return accept;
+                    }
+                }
+            }
             if e.modifiers.control && !e.modifiers.alt {
                 if e.text == "k" {
                     App.open-palette();
@@ -93,6 +182,10 @@ export component MainWindow inherits Window {
                 }
                 if e.text == "," {
                     App.navigate(3);
+                    return accept;
+                }
+                if e.text == "z" && App.notice-visible && App.notice-action != "" {
+                    App.notice-acted();
                     return accept;
                 }
                 if root.digit(e.text) >= 0 {
@@ -186,51 +279,16 @@ export component MainWindow inherits Window {
             closed => { App.menu-closed(); }
         }
 
-        // What just happened, at the foot of the window for a few seconds.
-        if App.notice-visible: Rectangle {
+        if App.notice-visible: Notice {
+            room: parent.width - 40px;
             x: (parent.width - self.width) / 2;
-            y: parent.height - self.height - 20px;
-            width: min(nlay.preferred-width, parent.width - 40px);
-            height: 38px;
-            border-radius: Theme.radius;
-            background: Theme.panel;
-            border-width: 1px;
-            border-color: Theme.panel-edge;
-            drop-shadow-blur: 20px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: Theme.shadow;
-            nlay := HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 6px;
-                spacing: 9px;
-                cross-axis-alignment: center;
-                Icon {
-                    d: App.notice-kind == 0 ? Icons.check : App.notice-kind == 1 ? Icons.info : Icons.warning;
-                    size: 15px;
-                    color: App.notice-kind == 0 ? Theme.good : App.notice-kind == 1 ? Theme.warning : Theme.danger;
-                }
-                Text {
-                    text: App.notice;
-                    color: Theme.text;
-                    font-size: Theme.body;
-                    overflow: elide;
-                }
-                if App.notice-action != "": Button {
-                    text: App.notice-action;
-                    kind: 3;
-                    height: 26px;
-                    clicked => { App.notice-acted(); }
-                }
-                IconButton {
-                    icon: Icons.close;
-                    tip: "Dismiss";
-                    size: 26px;
-                    glyph: 13px;
-                    clicked => { App.notice-dismissed(); }
-                }
-            }
+            y: parent.height - self.height - 20px + self.rise;
         }
     }
 
-    init => { keys.focus(); }
+    init => {
+        keys.focus();
+        // Being given it here isn't a change that `changed` sees.
+        Keyboard.on-page = true;
+    }
 }

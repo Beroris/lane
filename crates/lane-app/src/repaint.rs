@@ -15,3 +15,9 @@ pub fn whole_next_frame(window: &slint::Window) {
     let all = LogicalRect::new(LogicalPoint::default(), LogicalSize::new(size.width + 1.0, size.height + 1.0));
     WindowInner::from_pub(window).window_adapter().renderer().mark_dirty_region(all.into());
 }
+
+/// Nothing in the window has the keyboard: what had it was taken off the screen. Until something is
+/// given it, no key does anything.
+pub fn keyboard_lost(window: &slint::Window) -> bool {
+    WindowInner::from_pub(window).focus_item.borrow().upgrade().is_none()
+}

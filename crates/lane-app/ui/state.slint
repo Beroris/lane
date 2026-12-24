@@ -35,7 +35,22 @@ export struct ColumnData {
     name: string,
     // 0 backlog, 1 to do, 2 in progress, 3 in review, 4 done, 5 cancelled
     kind: int,
+    // Items in it.
+    count: int,
+    // Its cards, then one with the id -1 that stands for the end of the column.
     cards: [CardData],
+}
+
+// A line of the list: a column's heading, or one of the items in it.
+export struct ListEntry {
+    heading: bool,
+    // The first line, which needs no space above it.
+    first: bool,
+    column: int,
+    name: string,
+    kind: int,
+    count: int,
+    card: CardData,
 }
 
 // A label or module in the sidebar.
@@ -154,6 +169,8 @@ export struct PaletteRow {
     icon: string,
     state: int,
     colour: color,
+    // An item's key.
+    key: string,
     title: string,
     hint: string,
     // Its tile: the letters on its colour, or its picture when it has one.
@@ -240,6 +257,8 @@ export global App {
 
     // ─── Board and list ───
     in property <[ColumnData]> columns;
+    // The list's lines. Filled while the list is open.
+    in property <[ListEntry]> list-rows;
     // Items shown, and items there are before filtering.
     in property <int> shown;
     in property <int> total;
@@ -248,6 +267,20 @@ export global App {
     in property <bool> showing-archive;
     // The item open in the panel, to mark its card.
     in property <int> open-id: -1;
+    // The item the arrow keys are on: its id (-1 for none), and the column and line it is on. In the
+    // list and the inbox there is only the line.
+    in property <int> cursor-id: -1;
+    in property <int> cursor-column: -1;
+    in property <int> cursor-row: -1;
+    // It is drawn once an arrow key is used, until the pointer opens something.
+    in property <bool> cursor-shown;
+    // "up", "down", "left", "right", "first", "last", "page-up" or "page-down".
+    callback cursor-move(string);
+    callback cursor-open();
+    // Carries the item one place that way, as dragging it would.
+    callback cursor-carry(string);
+    // Raised to open the menu of the item the cursor is on.
+    in-out property <int> cursor-menu;
     callback clear-filters();
     callback open-item(int);
     callback card-menu(int, length, length);
@@ -321,7 +354,12 @@ export global App {
     in property <string> cal-title;
     in property <[CalDay]> cal-days;
     in property <bool> cal-has-date;
+    // The day the arrow keys are on, and whether they have been used.
+    in-out property <string> cal-current;
+    in-out property <bool> cal-keyed;
     callback cal-shift(int);
+    // Moves that day by so many days, or months.
+    callback cal-move(int, int);
     // A date, "today", "tomorrow", "week", or "" for no date.
     callback cal-pick(string);
     callback cal-close();
@@ -343,7 +381,7 @@ export global App {
     in property <[ActivityRow]> activity;
 
     // ─── Settings ───
-    // 0 follow Windows, 1 dark, 2 light
+    // 0 follow the system, 1 dark, 2 light
     in-out property <int> theme-mode;
     in property <string> mcp-command;
     in property <string> mcp-json;
@@ -368,6 +406,32 @@ export global App {
     // A menu item was picked: its id and value.
     callback menu-chosen(string, int);
     callback menu-closed();
+    in-out property <bool> menu-open;
+}
+
+// Who has the keyboard.
+export global Keyboard {
+    // What is on top and may be reached with Tab: 0 the page, 1 the new-item form, 2 a question.
+    out property <int> layer: App.prompt-open ? 2 : App.composer-open ? 1 : 0;
+    // A menu, dialog or chooser is open over the page.
+    out property <bool> covered: App.composer-open || App.prompt-open || App.palette-open || App.cal-open || App.menu-open;
+    // The page itself has it, so the arrow keys move through its items.
+    in-out property <bool> on-page;
+    // Raised to give it back to the page, when what had it is gone.
+    in-out property <int> to-page;
+    // Raised to take it into the open item's panel.
+    in-out property <int> to-panel;
+    // The control that opened what is on top now, so it can have the keyboard back afterwards. 0 for none.
+    in-out property <int> opener;
+    in-out property <int> restore;
+    in-out property <int> last;
+    // The menu being opened was asked for with a key on the page.
+    in-out property <bool> by-key;
+
+    public function give-back() {
+        restore = opener;
+        opener = 0;
+    }
 }
 
 // A card being dragged across the board.

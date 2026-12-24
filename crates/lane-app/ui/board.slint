@@ -1,7 +1,7 @@
 import { Theme, Icons } from "theme.slint";
-import { App, Drag, CardData, ColumnData } from "state.slint";
-import { Icon, IconButton, StatusIcon, PriorityIcon, KindIcon, LabelChip, MetaChip, ScrollView } from "widgets.slint";
-import { PageHeader, FilterBar, ItemActions } from "header.slint";
+import { App, Drag, Keyboard, CardData, ColumnData } from "state.slint";
+import { Icon, IconButton, StatusIcon, PriorityIcon, KindIcon, LabelChip, MetaChip, ScrollView, ListView, Cursor } from "widgets.slint";
+import { PageHeader, FilterBar, ItemActions, NoItems } from "header.slint";
 
 // How an item looks on the board. Only the look: the board adds the clicking and dragging.
 export component CardFace inherits Rectangle {
@@ -46,7 +46,8 @@ export component CardFace inherits Rectangle {
             spacing: 5px;
             for chip in root.card.labels: LabelChip { chip: chip; }
             if root.card.more-labels > 0: Text {
-                text: "+" + root.card.more-labels;
+                // Before any label it says what it counts.
+                text: root.card.labels.length > 0 ? "+" + root.card.more-labels : root.card.more-labels == 1 ? "1 label" : root.card.more-labels + " labels";
                 color: Theme.tertiary;
                 font-size: Theme.tiny;
                 height: 20px;
@@ -74,18 +75,96 @@ export component CardFace inherits Rectangle {
 
 // Where a carried card will land.
 component DropLine inherits Rectangle {
-    x: 3px;
     height: 2px;
     border-radius: 1px;
     background: Theme.accent;
+}
+
+// The end of a column: a new item can be added here, and a card dropped here goes last.
+component ColumnEnd inherits Rectangle {
+    in property <int> column;
+    height: 42px;
+    if !App.showing-archive: Rectangle {
+        y: 0;
+        height: 30px;
+        border-radius: Theme.radius-small;
+        background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.quick; }
+        accessible-role: button;
+        accessible-label: "New item";
+        accessible-action-default => { App.new-item(root.column); }
+        HorizontalLayout {
+            padding-left: 8px;
+            spacing: 7px;
+            Icon { d: Icons.plus; size: 13px; color: Theme.tertiary; y: (parent.height - self.height) / 2; }
+            Text { text: "New item"; color: Theme.tertiary; font-size: Theme.small; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { App.new-item(root.column); }
+        }
+    }
+}
+
+// A card on the board, which can be opened and carried.
+component BoardCard inherits CardFace {
+    hovered: ta.has-hover && !Drag.active;
+    open: App.open-id == root.card.id;
+    opacity: Drag.active && Drag.card.id == root.card.id ? 0.35 : 1;
+    accessible-role: button;
+    accessible-label: root.card.key + " " + root.card.title;
+    accessible-action-default => { App.open-item(root.card.id); }
+    ta := TouchArea {
+        // Set once the press turns into a drag, so letting go doesn't also open the item.
+        property <bool> dragged;
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                self.dragged = false;
+            }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && !Drag.active {
+                App.card-menu(root.card.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+            if Drag.active && Drag.card.id == root.card.id && ((e.kind == PointerEventKind.up && e.button == PointerEventButton.left) || e.kind == PointerEventKind.cancel) {
+                if e.kind == PointerEventKind.up && Drag.column != -1 {
+                    App.drop-item(root.card.id, Drag.column, Drag.slot-column == Drag.column ? Drag.slot : -1);
+                }
+                Drag.active = false;
+                Drag.column = -1;
+                Drag.slot-column = -1;
+                Drag.slot = -1;
+            }
+        }
+        moved => {
+            if self.pressed && !Drag.active && !root.card.archived && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
+                self.dragged = true;
+                Drag.card = root.card;
+                Drag.grab-x = self.pressed-x;
+                Drag.grab-y = self.pressed-y;
+                Drag.width = root.width;
+                Drag.slot-column = -1;
+                Drag.slot = -1;
+                Drag.x = self.absolute-position.x + self.mouse-x;
+                Drag.y = self.absolute-position.y + self.mouse-y;
+                Drag.active = true;
+            }
+            if Drag.active {
+                Drag.x = self.absolute-position.x + self.mouse-x;
+                Drag.y = self.absolute-position.y + self.mouse-y;
+            }
+        }
+        clicked => {
+            if !self.dragged { App.open-item(root.card.id); }
+        }
+    }
+    @children
 }
 
 component Column inherits Rectangle {
     in property <ColumnData> column;
     // Columns touch for dropping: each takes half the gap on either side.
     property <bool> over: Drag.active && Drag.x >= self.absolute-position.x - 6px && Drag.x < self.absolute-position.x + self.width + 6px;
-    // The pointer is past the last card: the carried card goes to the end.
-    property <bool> below: over && Drag.y >= tail.absolute-position.y;
     property <bool> at-end: Drag.active && Drag.column == column.id && (Drag.slot-column != column.id || Drag.slot == -1);
     changed over => {
         if over {
@@ -94,11 +173,20 @@ component Column inherits Rectangle {
             Drag.column = -1;
         }
     }
-    changed below => {
-        if below {
-            Drag.slot-column = column.id;
-            Drag.slot = -1;
-        }
+    // The line the arrow keys are on, if it is in this column, and the one last known to be in view.
+    property <int> cursor: Keyboard.on-page && App.cursor-shown && App.cursor-column == column.id ? App.cursor-row : -1;
+    property <int> seen: -1;
+    // The cursor moved to a card here.
+    callback entered();
+    changed cursor => {
+        seen = -1;
+        if cursor >= 0 { root.entered(); }
+    }
+    // The cursor went to a card that isn't drawn, so nothing has shown it.
+    Timer {
+        interval: 30ms;
+        running: root.cursor >= 0 && root.seen != root.cursor;
+        triggered => { list.seek(root.cursor, root.column.count); }
     }
     width: 296px;
     border-radius: Theme.radius;
@@ -129,7 +217,7 @@ component Column inherits Rectangle {
                     overflow: elide;
                 }
                 Text {
-                    text: root.column.cards.length;
+                    text: root.column.count;
                     color: Theme.tertiary;
                     font-size: Theme.small;
                     vertical-alignment: center;
@@ -142,7 +230,7 @@ component Column inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     clicked => { App.column-menu(root.column.id, self.left, self.bottom + 4px); }
                 }
-                IconButton {
+                if !App.showing-archive: IconButton {
                     icon: Icons.plus;
                     tip: "New item here";
                     size: 26px;
@@ -152,107 +240,52 @@ component Column inherits Rectangle {
                 }
             }
         }
-        sv := ScrollView {
-            content-width: self.visible-width;
-            content-height: stack.preferred-height;
-            stack := VerticalLayout {
-                width: sv.visible-width;
-                padding-left: 6px;
-                padding-right: 6px;
-                padding-bottom: 12px;
-                spacing: 8px;
-                alignment: start;
-                for card[i] in root.column.cards: item := CardFace {
-                    // The card after this one, which a card dropped on the lower half goes before.
-                    property <int> next: i + 1 < root.column.cards.length ? root.column.cards[i + 1].id : -1;
-                    property <length> top: self.absolute-position.y;
-                    // 1 the pointer is over the upper half, 2 the lower half. The halves reach
-                    // into the gaps between cards, and the first card's reaches up to the heading.
-                    property <int> zone: !root.over ? 0 : (i == 0 || Drag.y >= top - 4px) && Drag.y < top + self.height / 2 ? 1 : Drag.y >= top + self.height / 2 && Drag.y < top + self.height + 4px ? 2 : 0;
-                    changed zone => {
-                        if zone == 1 {
-                            Drag.slot-column = root.column.id;
-                            Drag.slot = card.id;
-                        } else if zone == 2 {
-                            Drag.slot-column = root.column.id;
-                            Drag.slot = next;
-                        }
+        list := ListView {
+            for card[i] in root.column.cards: slot := Rectangle {
+                property <bool> end: card.id < 0;
+                property <length> gap: 8px;
+                // The card after this one, which a card dropped on the lower half goes before.
+                property <int> next: end ? -1 : root.column.cards[i + 1].id;
+                property <length> top: self.absolute-position.y;
+                property <length> middle: top + (self.height - gap) / 2;
+                // 1 the pointer is over the upper half, 2 the lower half. The halves reach into the
+                // gaps between cards, the first card's up to the heading, and the end's to the foot
+                // of the window.
+                property <int> zone: !root.over ? 0 : i > 0 && Drag.y < top - gap / 2 ? 0 : end || Drag.y < middle ? 1 : Drag.y < top + self.height - gap / 2 ? 2 : 0;
+                changed zone => {
+                    if zone != 0 {
+                        Drag.slot-column = root.column.id;
+                        Drag.slot = zone == 1 ? card.id : next;
                     }
+                }
+                height: end ? 42px : face.preferred-height + gap;
+                // Not under an `if`, where its height would be counted as if the title never wrapped.
+                face := BoardCard {
+                    x: 6px;
+                    y: 0;
+                    width: parent.width - 12px;
+                    height: slot.end ? 0px : self.preferred-height;
+                    visible: !slot.end;
                     card: card;
-                    hovered: ta.has-hover && !Drag.active;
-                    open: App.open-id == card.id;
-                    opacity: Drag.active && Drag.card.id == card.id ? 0.35 : 1;
-                    accessible-role: button;
-                    accessible-label: card.key + " " + card.title;
-                    accessible-action-default => { App.open-item(card.id); }
-
-                    if Drag.active && Drag.slot-column == root.column.id && Drag.slot == card.id && Drag.card.id != card.id: DropLine { y: -5px; width: parent.width - 6px; }
-
-                    ta := TouchArea {
-                        // Set once the press turns into a drag, so letting go doesn't also open the item.
-                        property <bool> dragged;
-                        mouse-cursor: pointer;
-                        pointer-event(e) => {
-                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                                self.dragged = false;
-                            }
-                            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && !Drag.active {
-                                App.card-menu(card.id, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                            }
-                            if Drag.active && Drag.card.id == card.id && ((e.kind == PointerEventKind.up && e.button == PointerEventButton.left) || e.kind == PointerEventKind.cancel) {
-                                if e.kind == PointerEventKind.up && Drag.column != -1 {
-                                    App.drop-item(card.id, Drag.column, Drag.slot-column == Drag.column ? Drag.slot : -1);
-                                }
-                                Drag.active = false;
-                                Drag.column = -1;
-                                Drag.slot-column = -1;
-                                Drag.slot = -1;
-                            }
+                    if i == root.cursor: Cursor {
+                        border-radius: Theme.radius;
+                        here => {
+                            list.reveal(slot.top, slot.height - slot.gap);
+                            root.seen = i;
                         }
-                        moved => {
-                            if self.pressed && !Drag.active && !card.archived && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
-                                self.dragged = true;
-                                Drag.card = card;
-                                Drag.grab-x = self.pressed-x;
-                                Drag.grab-y = self.pressed-y;
-                                Drag.width = item.width;
-                                Drag.slot-column = -1;
-                                Drag.slot = -1;
-                                Drag.x = self.absolute-position.x + self.mouse-x;
-                                Drag.y = self.absolute-position.y + self.mouse-y;
-                                Drag.active = true;
-                            }
-                            if Drag.active {
-                                Drag.x = self.absolute-position.x + self.mouse-x;
-                                Drag.y = self.absolute-position.y + self.mouse-y;
-                            }
-                        }
-                        clicked => {
-                            if !self.dragged { App.open-item(card.id); }
-                        }
+                        menu => { App.card-menu(card.id, self.absolute-position.x + 24px, self.absolute-position.y + 30px); }
                     }
                 }
-                // Marks where the cards end.
-                tail := Rectangle {
-                    height: 0px;
-                    if root.at-end && root.column.cards.length > 0: DropLine { y: -5px; width: parent.width - 6px; }
+                if slot.end: ColumnEnd {
+                    x: 6px;
+                    y: 0;
+                    width: parent.width - 12px;
+                    column: root.column.id;
                 }
-                if !App.showing-archive: Rectangle {
-                    height: 30px;
-                    border-radius: Theme.radius-small;
-                    background: nta.pressed ? Theme.pressed : nta.has-hover ? Theme.hover : transparent;
-                    animate background { duration: Theme.quick; }
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        spacing: 7px;
-                        Icon { d: Icons.plus; size: 13px; color: Theme.tertiary; y: (parent.height - self.height) / 2; }
-                        Text { text: "New item"; color: Theme.tertiary; font-size: Theme.small; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; }
-                    }
-                    nta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { App.new-item(root.column.id); }
-                    }
+                if slot.end ? root.at-end && root.column.count > 0 : Drag.active && Drag.slot-column == root.column.id && Drag.slot == card.id && Drag.card.id != card.id: DropLine {
+                    x: 9px;
+                    y: -5px;
+                    width: parent.width - 18px;
                 }
             }
         }
@@ -292,7 +325,10 @@ export component BoardPage inherits Rectangle {
                 padding-bottom: 0px;
                 spacing: 4px;
                 alignment: start;
-                for column in App.columns: Column { column: column; }
+                for column in App.columns: Column {
+                    column: column;
+                    entered => { sv.reveal-across(self.absolute-position.x, self.width); }
+                }
                 if !App.showing-archive: Rectangle {
                     width: 40px;
                     IconButton {
@@ -307,4 +343,5 @@ export component BoardPage inherits Rectangle {
             }
         }
     }
+    if App.shown == 0: NoItems { }
 }

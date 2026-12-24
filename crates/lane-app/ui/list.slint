@@ -1,7 +1,7 @@
 import { Theme, Icons } from "theme.slint";
-import { App, CardData, ColumnData } from "state.slint";
-import { Icon, IconButton, StatusIcon, PriorityIcon, KindIcon, LabelChip, ScrollView } from "widgets.slint";
-import { PageHeader, FilterBar, ItemActions } from "header.slint";
+import { App, Keyboard, CardData, ListEntry } from "state.slint";
+import { Icon, IconButton, StatusIcon, PriorityIcon, KindIcon, LabelChip, ListView, Cursor } from "widgets.slint";
+import { PageHeader, FilterBar, ItemActions, NoItems } from "header.slint";
 
 component ListRow inherits Rectangle {
     in property <CardData> card;
@@ -36,15 +36,16 @@ component ListRow inherits Rectangle {
         }
         for chip in root.card.labels: LabelChip { chip: chip; }
         if root.card.more-labels > 0: Text {
-            text: "+" + root.card.more-labels;
+            text: root.card.labels.length > 0 ? "+" + root.card.more-labels : root.card.more-labels == 1 ? "1 label" : root.card.more-labels + " labels";
             color: Theme.tertiary;
             font-size: Theme.tiny;
         }
-        if root.card.module != "": Text {
+        // The module and date have columns of their own, so they line up from row to row.
+        if root.width > 640px: Text {
             text: root.card.module;
             color: Theme.tertiary;
             font-size: Theme.small;
-            max-width: 140px;
+            width: 128px;
             overflow: elide;
         }
         Text {
@@ -64,45 +65,49 @@ component ListRow inherits Rectangle {
         }
         clicked => { App.open-item(root.card.id); }
     }
+    @children
 }
 
-component Group inherits VerticalLayout {
-    in property <ColumnData> column;
-    spacing: 1px;
-    Rectangle {
-        height: 38px;
-        HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 6px;
-            spacing: 9px;
-            cross-axis-alignment: center;
-            StatusIcon { kind: root.column.kind; }
-            Text {
-                text: root.column.name;
-                color: Theme.text;
-                font-size: Theme.body;
-                font-weight: 600;
-            }
-            Text {
-                text: root.column.cards.length;
-                color: Theme.tertiary;
-                font-size: Theme.small;
-            }
-            Rectangle { horizontal-stretch: 1; }
-            if !App.showing-archive: IconButton {
-                icon: Icons.plus;
-                tip: "New item here";
-                size: 26px;
-                glyph: 14px;
-                clicked => { App.new-item(root.column.id); }
-            }
+component ListHeading inherits Rectangle {
+    in property <ListEntry> entry;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 9px;
+        cross-axis-alignment: center;
+        StatusIcon { kind: root.entry.kind; }
+        Text {
+            text: root.entry.name;
+            color: Theme.text;
+            font-size: Theme.body;
+            font-weight: 600;
+        }
+        Text {
+            text: root.entry.count;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if !App.showing-archive: IconButton {
+            icon: Icons.plus;
+            tip: "New item here";
+            size: 26px;
+            glyph: 14px;
+            clicked => { App.new-item(root.entry.column); }
         }
     }
-    for card in root.column.cards: ListRow { card: card; }
-    Rectangle { height: 10px; }
 }
 
 export component ListPage inherits Rectangle {
+    property <int> cursor: Keyboard.on-page && App.cursor-shown ? App.cursor-row : -1;
+    property <int> seen: -1;
+    changed cursor => { seen = -1; }
+    // The cursor went to a line that isn't drawn, so nothing has shown it.
+    Timer {
+        interval: 30ms;
+        running: root.cursor >= 0 && root.seen != root.cursor;
+        triggered => { list.seek(root.cursor, App.list-rows.length); }
+    }
     VerticalLayout {
         PageHeader {
             title: App.showing-archive ? "Archive" : "List";
@@ -110,16 +115,35 @@ export component ListPage inherits Rectangle {
             ItemActions { }
         }
         if App.filter-text != "": FilterBar { }
-        sv := ScrollView {
-            content-width: self.visible-width;
-            content-height: groups.preferred-height;
-            groups := VerticalLayout {
-                width: sv.visible-width;
-                padding: 10px;
-                padding-top: 4px;
-                alignment: start;
-                for column in App.columns: Group { column: column; }
+        list := ListView {
+            // With nothing to list, the headings would only say so again.
+            visible: App.shown > 0;
+            for entry[i] in App.list-rows: line := Rectangle {
+                // A heading stands apart from the column before it.
+                property <length> above: !entry.heading ? 0px : entry.first ? 4px : 10px;
+                height: entry.heading ? 38px + above : 37px;
+                if entry.heading: ListHeading {
+                    x: 10px;
+                    y: line.above;
+                    width: parent.width - 20px;
+                    height: 38px;
+                    entry: entry;
+                }
+                if !entry.heading: ListRow {
+                    x: 10px;
+                    y: 0;
+                    width: parent.width - 20px;
+                    card: entry.card;
+                    if i == root.cursor: Cursor {
+                        here => {
+                            list.reveal(line.absolute-position.y, line.height);
+                            root.seen = i;
+                        }
+                        menu => { App.card-menu(entry.card.id, self.absolute-position.x + 90px, self.absolute-position.y + 30px); }
+                    }
+                }
             }
         }
     }
+    if App.shown == 0: NoItems { }
 }

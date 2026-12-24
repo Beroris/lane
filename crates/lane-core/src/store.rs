@@ -315,14 +315,22 @@ impl Store {
     // ─── Projects ───
 
     pub fn projects(&self) -> Result<Vec<Project>> {
-        let mut q = self.conn.prepare("SELECT id, name, key, description, colour, created_at, icon FROM projects ORDER BY created_at, id")?;
+        let mut q = self.conn.prepare("SELECT id, name, key, description, colour, created_at, length(icon) FROM projects ORDER BY created_at, id")?;
         let rows = q.query_map([], project_from)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The projects' pictures, as `(project, PNG)`. Not part of [`Project`], which is read far more
+    /// often than a picture changes.
+    pub fn icons(&self) -> Result<Vec<(Id, Vec<u8>)>> {
+        let mut q = self.conn.prepare("SELECT id, icon FROM projects WHERE icon IS NOT NULL")?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
 
     pub fn project(&self, id: Id) -> Result<Project> {
         self.conn
-            .query_row("SELECT id, name, key, description, colour, created_at, icon FROM projects WHERE id = ?1", [id], project_from)
+            .query_row("SELECT id, name, key, description, colour, created_at, length(icon) FROM projects WHERE id = ?1", [id], project_from)
             .optional()?
             .ok_or_else(|| Error::NotFound("project".into()))
     }
@@ -1186,6 +1194,20 @@ mod tests {
         assert_eq!(second.key, "WS2");
         assert_ne!(second.colour, p.colour);
         assert!(s.create_project("X", Some("ws"), None).is_err());
+    }
+
+    #[test]
+    fn a_project_says_it_has_a_picture_and_icons_gives_it() {
+        let (s, p) = store();
+        s.create_project("Plain", None, None).unwrap();
+        assert!(p.icon.is_none() && s.icons().unwrap().is_empty());
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#f00"/></svg>"##;
+        let with = s.set_project_icon(p.id, Some(svg)).unwrap();
+        let icons = s.icons().unwrap();
+        assert_eq!(icons.len(), 1);
+        assert_eq!((icons[0].0, Some(icons[0].1.len() as i64)), (p.id, with.icon));
+        assert!(s.set_project_icon(p.id, None).unwrap().icon.is_none());
+        assert!(s.icons().unwrap().is_empty());
     }
 
     #[test]

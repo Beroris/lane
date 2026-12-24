@@ -2,7 +2,7 @@
 //! interface asks for. Everything runs on the interface's thread.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -15,8 +15,8 @@ use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString,
 use crate::colour::{accent_for, color, hex_color, on_accent, rgb};
 use crate::tile::{Tile, Tiles};
 use crate::{
-    ActivityRow, App, BackupRow, CalDay, CardData, Chip, ColumnData, CommentRow, DetailData, Drag, Icons, InboxRow, MainWindow, MdBlock, MenuEntry, Menus,
-    ModuleProgress, PaletteRow, Platform, ProjectEntry, Segment, Shell, SideEntry, StatTile, Theme, md,
+    ActivityRow, App, BackupRow, CalDay, CardData, Chip, ColumnData, CommentRow, DetailData, Drag, Icons, InboxRow, Keyboard, ListEntry, MainWindow, MdBlock,
+    MenuEntry, Menus, ModuleProgress, PaletteRow, Platform, ProjectEntry, Segment, Shell, SideEntry, StatTile, Theme, md,
 };
 
 /// The name changes made in the app are recorded under. Agents appear under their own.
@@ -199,8 +199,11 @@ struct Ctrl {
     exe: PathBuf,
     /// Kept between reloads so each column stays in place, with its scroll position.
     columns: Rc<VecModel<ColumnData>>,
-    /// What each column last showed, to redraw only the columns that changed.
-    board: RefCell<Vec<Column>>,
+    /// What each column last showed and the rows it shows it with, to redraw only what changed.
+    board: RefCell<Vec<(Column, Rc<VecModel<CardData>>)>>,
+    /// The same for the list page.
+    lines: RefCell<Vec<Line>>,
+    list: Rc<VecModel<ListEntry>>,
     tiles: RefCell<Tiles>,
     /// The screen scale the sidebar's tiles were last drawn for.
     tile_scale: Cell<f32>,
@@ -215,32 +218,97 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(rows))
 }
 
-/// Gives the interface new rows only when they differ from the ones it has. Replacing a model
-/// makes everything drawn from it be built and laid out again, and most reloads change little.
-/// For rows that hold no list of their own: two such lists never compare as equal.
+/// Gives the interface new rows, touching only those that differ from the ones it has. A row that is
+/// drawn again from nothing loses the pointer and the keyboard. For rows that hold no list of their own: two such lists never
+/// compare as equal.
 fn publish<T: Clone + PartialEq + 'static>(shown: ModelRc<T>, rows: Vec<T>, set: impl FnOnce(ModelRc<T>)) {
-    if shown.row_count() != rows.len() || shown.iter().zip(&rows).any(|(a, b)| a != *b) {
-        set(model(rows));
+    let was: Vec<T> = shown.iter().collect();
+    match shown.as_any().downcast_ref::<VecModel<T>>() {
+        Some(shown) => revise(shown, &was, &rows, T::clone),
+        None if was != rows => set(model(rows)),
+        None => {}
     }
 }
 
-/// A column as the board last drew it: its heading, and each card with its labels kept beside it,
-/// so two of them can be compared.
-#[derive(PartialEq)]
+/// Changes a list's rows into others, touching as few as it can: the rows that stay the same at its
+/// start and end are left alone, and so keep what is drawn from them and the scroll position.
+/// `was` is what `shown` was last given.
+fn revise<K: PartialEq, T: Clone + 'static>(shown: &VecModel<T>, was: &[K], now: &[K], row: impl Fn(&K) -> T) {
+    if shown.row_count() != was.len() {
+        shown.set_vec(now.iter().map(row).collect::<Vec<_>>());
+        return;
+    }
+    let start = was.iter().zip(now).take_while(|(a, b)| a == b).count();
+    let end = was[start..].iter().rev().zip(now[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (gone, new) = (&was[start..was.len() - end], &now[start..now.len() - end]);
+    // Rows added or taken away one by one each tell the interface; past a few, all at once is less.
+    if gone.len().abs_diff(new.len()) > 32 {
+        shown.set_vec(now.iter().map(row).collect::<Vec<_>>());
+        return;
+    }
+    let both = gone.len().min(new.len());
+    for i in 0..both {
+        if gone[i] != new[i] {
+            shown.set_row_data(start + i, row(&new[i]));
+        }
+    }
+    for item in new[both..].iter().rev() {
+        shown.insert(start + both, row(item));
+    }
+    for _ in both..gone.len() {
+        shown.remove(start + both);
+    }
+}
+
+/// A card, and the labels it shows. Kept apart so two of them can be compared.
+type Card = (CardData, Vec<Chip>);
+
+fn card_data((card, chips): &Card) -> CardData {
+    CardData { labels: model(chips.clone()), ..card.clone() }
+}
+
+/// A column as the board shows it.
+#[derive(Clone, PartialEq)]
 struct Column {
     id: i32,
     name: SharedString,
     kind: i32,
-    cards: Vec<(CardData, Vec<Chip>)>,
+    /// The last one stands for the end of the column.
+    cards: Vec<Card>,
 }
 
 impl Column {
-    fn data(&self) -> ColumnData {
-        ColumnData {
-            id: self.id,
+    fn count(&self) -> usize {
+        self.cards.len() - 1
+    }
+
+    fn data(&self, cards: &Rc<VecModel<CardData>>) -> ColumnData {
+        ColumnData { id: self.id, name: self.name.clone(), kind: self.kind, count: self.count() as i32, cards: cards.clone().into() }
+    }
+}
+
+/// A line of the list page, as it can be compared.
+#[derive(PartialEq)]
+struct Line {
+    heading: bool,
+    first: bool,
+    column: i32,
+    name: SharedString,
+    kind: i32,
+    count: i32,
+    card: Card,
+}
+
+impl Line {
+    fn data(&self) -> ListEntry {
+        ListEntry {
+            heading: self.heading,
+            first: self.first,
+            column: self.column,
             name: self.name.clone(),
             kind: self.kind,
-            cards: model(self.cards.iter().map(|(card, chips)| CardData { labels: model(chips.clone()), ..card.clone() }).collect()),
+            count: self.count,
+            card: card_data(&self.card),
         }
     }
 }
@@ -344,6 +412,8 @@ pub fn run(platform: Platform) -> Result<(), Box<dyn std::error::Error>> {
     let ui = MainWindow::new()?;
     let columns = Rc::new(VecModel::<ColumnData>::default());
     ui.global::<App>().set_columns(ModelRc::from(columns.clone()));
+    let list = Rc::new(VecModel::<ListEntry>::default());
+    ui.global::<App>().set_list_rows(ModelRc::from(list.clone()));
     let state = State {
         project: None,
         projects: Vec::new(),
@@ -372,7 +442,8 @@ pub fn run(platform: Platform) -> Result<(), Box<dyn std::error::Error>> {
         cal_target: Target::Draft,
         cal_month: dates::year_month(&dates::today()),
         palette: Vec::new(),
-        seen: 0,
+        // No version of the file, so the first load counts as a change.
+        seen: -1,
         theme_mode: 0,
         themed: None,
     };
@@ -384,6 +455,8 @@ pub fn run(platform: Platform) -> Result<(), Box<dyn std::error::Error>> {
         exe: platform.exe,
         columns,
         board: RefCell::new(Vec::new()),
+        lines: RefCell::new(Vec::new()),
+        list,
         tiles: RefCell::new(Tiles::default()),
         tile_scale: Cell::new(0.0),
         window_ready: Cell::new(false),
@@ -439,6 +512,10 @@ impl Ctrl {
 
     fn start(self: &Rc<Self>, ui: &MainWindow) {
         let app = ui.global::<App>();
+        let weak = ui.as_weak();
+        self.shell.code_font(Box::new(move |name| {
+            let _ = weak.upgrade_in_event_loop(move |ui| ui.global::<Theme>().set_mono(name.into()));
+        }));
         app.set_version(env!("CARGO_PKG_VERSION").into());
         app.set_colour_choices(model(COLOURS.iter().map(|(_, hex)| hex_color(hex)).collect()));
         app.set_data_path(self.data_dir.join("lane.db").to_string_lossy().as_ref().into());
@@ -543,6 +620,15 @@ impl Ctrl {
             c.undo_approval();
         });
 
+        bind!(self, app.on_cursor_move, |c, way| {
+            c.move_cursor(&way);
+        });
+        bind!(self, app.on_cursor_open, |c| {
+            c.open_at_cursor();
+        });
+        bind!(self, app.on_cursor_carry, |c, way| {
+            c.carry(&way);
+        });
         bind!(self, app.on_clear_filters, |c| {
             c.clear_filters();
         });
@@ -609,6 +695,9 @@ impl Ctrl {
 
         bind!(self, app.on_cal_shift, |c, step| {
             c.cal_shift(step);
+        });
+        bind!(self, app.on_cal_move, |c, days, months| {
+            c.cal_move(days, months);
         });
         bind!(self, app.on_cal_pick, |c, what| {
             c.cal_pick(what.as_str());
@@ -801,9 +890,19 @@ impl Ctrl {
         self.window_ready();
         self.apply_theme();
         self.back_up();
+        self.keep_keyboard(&ui);
         // On a screen with another scale the pictures are drawn again at its size.
         if self.tile_scale.get() != ui.window().scale_factor() {
+            self.load_icons(&ui);
             self.push_projects(&ui, &self.s.borrow());
+        }
+    }
+
+    /// Gives the page the keyboard when what had it is gone, such as a label an agent deleted.
+    fn keep_keyboard(&self, ui: &MainWindow) {
+        let keyboard = ui.global::<Keyboard>();
+        if !keyboard.get_covered() && crate::repaint::keyboard_lost(ui.window()) {
+            keyboard.set_to_page(keyboard.get_to_page() + 1);
         }
     }
 
@@ -833,6 +932,11 @@ impl Ctrl {
         let seen = self.store.data_version();
         let projects = self.store.projects().unwrap_or_default();
         let inbox = self.store.inbox().unwrap_or_default();
+        // Another program may have changed a project's picture. What this one does to a picture goes
+        // through `change_icon`.
+        if seen != self.s.borrow().seen {
+            self.load_icons(&ui);
+        }
         {
             let mut s = self.s.borrow_mut();
             s.seen = seen;
@@ -887,23 +991,37 @@ impl Ctrl {
 
     /// A project's tile for the theme and screen in use.
     /// `dark` is passed in so a list of projects asks the system about its theme once, not per row.
-    fn tile(&self, ui: &MainWindow, dark: bool, project: &Project) -> Tile {
-        self.tiles.borrow_mut().tile(project, dark, ui.window().scale_factor())
+    fn tile(&self, dark: bool, project: &Project) -> Tile {
+        self.tiles.borrow().tile(project, dark)
+    }
+
+    /// Reads the projects' pictures and draws them for the screen the window is on.
+    fn load_icons(&self, ui: &MainWindow) {
+        let scale = ui.window().scale_factor();
+        match self.store.icons() {
+            Ok(icons) => self.tiles.borrow_mut().load(&icons, scale),
+            Err(e) => self.fail(format!("the projects' icons couldn't be read: {e}")),
+        }
+        self.tile_scale.set(scale);
+    }
+
+    fn change_icon(&self, id: Id, picture: Option<&[u8]>) {
+        let changed = self.store.set_project_icon(id, picture);
+        if changed.is_ok() {
+            self.load_icons(&self.ui());
+        }
+        self.change(changed);
     }
 
     /// The projects' tiles: the row in the sidebar and the open project's own.
     fn push_projects(&self, ui: &MainWindow, s: &State) {
         let app = ui.global::<App>();
-        self.tiles.borrow_mut().keep(&s.projects);
-        // Noted here, not where a tile is made: a menu makes tiles too, and must not make the
-        // sidebar look up to date on a screen it hasn't been drawn for yet.
-        self.tile_scale.set(ui.window().scale_factor());
         let dark = self.dark(s.theme_mode);
         let rows: Vec<ProjectEntry> = s
             .projects
             .iter()
             .map(|p| {
-                let tile = self.tile(ui, dark, p);
+                let tile = self.tile(dark, p);
                 ProjectEntry {
                     id: p.id as i32,
                     name: p.name.as_str().into(),
@@ -918,7 +1036,7 @@ impl Ctrl {
             })
             .collect();
         publish(app.get_projects(), rows, |m| app.set_projects(m));
-        let tile = s.project.as_ref().map(|p| self.tile(ui, dark, p));
+        let tile = s.project.as_ref().map(|p| self.tile(dark, p));
         app.set_project_has_picture(tile.as_ref().is_some_and(|t| t.has_picture));
         app.set_project_letters(tile.as_ref().map(|t| t.letters.clone()).unwrap_or_default());
         app.set_project_tint(tile.as_ref().map(|t| t.colour).unwrap_or_default());
@@ -936,7 +1054,7 @@ impl Ctrl {
             wanted
                 .filter_map(|i| {
                     let project = s.projects.iter().find(|p| p.id == i.item.project_id)?;
-                    let tile = self.tile(ui, dark, project);
+                    let tile = self.tile(dark, project);
                     let (due, due_state) = due_parts(&i.item.due, &today);
                     Some(InboxRow {
                         id: i.item.id as i32,
@@ -959,6 +1077,7 @@ impl Ctrl {
         publish(app.get_inbox_decisions(), rows(Ask::Decision), |m| app.set_inbox_decisions(m));
         publish(app.get_inbox_reviews(), rows(Ask::Review), |m| app.set_inbox_reviews(m));
         app.set_inbox_count(s.inbox.len() as i32);
+        self.settle_cursor(&app);
     }
 
     fn push_shell(&self, ui: &MainWindow, s: &State) {
@@ -1007,13 +1126,15 @@ impl Ctrl {
     }
 
     /// A card, and the labels it shows. They are joined when the card is given to the interface.
-    fn card(&self, s: &State, item: &Item, today: &str) -> (CardData, Vec<Chip>) {
+    fn card(&self, s: &State, item: &Item, today: &str) -> Card {
         let status = s.status(item.status_id);
         let chips = s.chips(&item.labels);
         let (due, due_state) = due_parts(&item.due, today);
         let mut module = s.module_name(item.module_id);
-        if module.chars().count() > 18 {
-            module = module.chars().take(17).collect::<String>() + "…";
+        // Beside both labels and a date there is less room for it.
+        let most = if chips.is_empty() || due.is_empty() { 18 } else { 10 };
+        if module.chars().count() > most {
+            module = module.chars().take(most - 1).collect::<String>().trim_end().to_string() + "…";
         }
         let shown = labels_that_fit(&chips, &module, &due, item.comments);
         let card = CardData {
@@ -1052,27 +1173,39 @@ impl Ctrl {
                     id: status.id as i32,
                     name: status.name.as_str().into(),
                     kind: status.kind.as_i64() as i32,
-                    cards: cards.into_iter().map(|i| self.card(s, i, &today)).collect(),
+                    cards: cards.into_iter().map(|i| self.card(s, i, &today)).chain([(CardData { id: -1, ..Default::default() }, Vec::new())]).collect(),
                 }
             })
             .collect();
-        // Only the columns that differ from what is on screen are given to the interface: the
-        // others keep their cards as they are, which is most of them after one item changes.
+        // Only what differs from what is on screen is given to the interface. After one item changes
+        // that is a card or two.
         let mut drawn = self.board.borrow_mut();
-        if columns.len() == self.columns.row_count() && columns.len() == drawn.len() {
-            for (i, column) in columns.iter().enumerate() {
-                if drawn[i] != *column {
-                    self.columns.set_row_data(i, column.data());
+        if columns.iter().map(|c| c.id).eq(drawn.iter().map(|(c, _)| c.id)) {
+            for (i, (column, (was, cards))) in columns.into_iter().zip(drawn.iter_mut()).enumerate() {
+                revise(cards, &was.cards, &column.cards, card_data);
+                if (&was.name, was.kind, was.count()) != (&column.name, column.kind, column.count()) {
+                    self.columns.set_row_data(i, column.data(cards));
                 }
+                *was = column;
             }
         } else {
-            self.columns.set_vec(columns.iter().map(Column::data).collect::<Vec<_>>());
+            *drawn = columns
+                .into_iter()
+                .map(|c| {
+                    let cards = Rc::new(VecModel::from(c.cards.iter().map(card_data).collect::<Vec<_>>()));
+                    (c, cards)
+                })
+                .collect();
+            self.columns.set_vec(drawn.iter().map(|(c, cards)| c.data(cards)).collect::<Vec<_>>());
         }
-        *drawn = columns;
         drop(drawn);
+        if app.get_page() == LIST {
+            self.push_list();
+        }
         app.set_shown(shown as i32);
         app.set_total(view.len() as i32);
         app.set_showing_archive(s.archive);
+        self.settle_cursor(&app);
 
         let mut parts: Vec<String> = Vec::new();
         if s.archive {
@@ -1095,6 +1228,41 @@ impl Ctrl {
             parts.push(format!("Type: {}", Kind::ALL.iter().filter(|k| s.f_kinds.contains(&k.as_i64())).map(|k| k.label()).collect::<Vec<_>>().join(", ")));
         }
         app.set_filter_text(parts.join("  ·  ").into());
+    }
+
+    /// The list page's lines, from what the board shows. Only done while that page is open.
+    fn push_list(&self) {
+        let board = self.board.borrow();
+        let s = self.s.borrow();
+        let items: HashMap<i32, &Item> = s.items.iter().chain(&s.archived).map(|i| (i.id as i32, i)).collect();
+        // Here the module and date have columns of their own, so there is room for more than on a card.
+        let roomy = |(card, chips): &Card| -> Card {
+            let Some(item) = items.get(&card.id) else { return (card.clone(), chips.clone()) };
+            let mut chips = s.chips(&item.labels);
+            let shown = labels_that_fit(&chips, "", "", 0);
+            let more_labels = (chips.len() - shown) as i32;
+            chips.truncate(shown);
+            (CardData { module: s.module_name(item.module_id).into(), more_labels, ..card.clone() }, chips)
+        };
+        let line = |column: &Column, heading: bool, card: Card| Line {
+            heading,
+            first: heading && column.id == board[0].0.id,
+            column: column.id,
+            name: if heading { column.name.clone() } else { Default::default() },
+            kind: column.kind,
+            count: if heading { column.count() as i32 } else { 0 },
+            card,
+        };
+        let lines: Vec<Line> = board
+            .iter()
+            .flat_map(|(c, _)| {
+                let cards = c.cards[..c.count()].iter().map(|card| line(c, false, roomy(card)));
+                std::iter::once(line(c, true, Default::default())).chain(cards)
+            })
+            .collect();
+        let mut was = self.lines.borrow_mut();
+        revise(&self.list, &was, &lines, Line::data);
+        *was = lines;
     }
 
     fn activity_row(a: &lane_core::Activity, now: i64) -> ActivityRow {
@@ -1181,10 +1349,19 @@ impl Ctrl {
             SETTINGS => self.show_backups(),
             _ => self.save("page", &page.to_string()),
         }
+        if page == LIST {
+            self.push_list();
+        }
         if page == INBOX {
             // How long things have waited is worked out again each time it is opened.
             self.push_inbox(&ui, &self.s.borrow());
         }
+        // An item that is on this page too stays marked. Otherwise the arrows start at the top.
+        let id = app.get_cursor_id();
+        if !self.places(&app).iter().any(|(_, items)| items.iter().any(|(_, i)| *i == id)) {
+            Self::set_cursor(&app, -1, (-1, -1));
+        }
+        self.settle_cursor(&app);
     }
 
     fn toggle_sidebar(&self) {
@@ -1222,6 +1399,7 @@ impl Ctrl {
             s.detail = None;
         }
         self.save("current_project", &id.to_string());
+        Self::set_cursor(&self.ui().global::<App>(), -1, (-1, -1));
         self.reload();
     }
 
@@ -1233,6 +1411,7 @@ impl Ctrl {
             }
         }
         self.show_items();
+        self.filter();
     }
 
     fn toggle_module(&self, id: Id) {
@@ -1241,6 +1420,7 @@ impl Ctrl {
             s.f_module = if s.f_module == Some(id) { None } else { Some(id) };
         }
         self.show_items();
+        self.filter();
     }
 
     /// Filtering picks a board or list to look at, if a page without one is showing.
@@ -1250,7 +1430,23 @@ impl Ctrl {
         if !matches!(app.get_page(), BOARD | LIST) {
             app.set_page(BOARD);
         }
+    }
+
+    fn toggle_archive(&self) {
+        {
+            let mut s = self.s.borrow_mut();
+            s.archive = !s.archive;
+        }
+        self.show_items();
         self.reload();
+    }
+
+    /// Shows the items again after the filters changed. They are in memory, so nothing is read.
+    fn filter(&self) {
+        let ui = self.ui();
+        let s = self.s.borrow();
+        self.push_shell(&ui, &s);
+        self.push_board(&ui, &s);
     }
 
     fn clear_filters(&self) {
@@ -1262,7 +1458,7 @@ impl Ctrl {
             s.f_kinds.clear();
             s.archive = false;
         }
-        self.reload();
+        self.filter();
     }
 
     fn drop_item(&self, id: Id, column: Id, before: Id) {
@@ -1281,6 +1477,121 @@ impl Ctrl {
         self.change(self.store.move_item(id, column, (before >= 0).then_some(before), ME));
     }
 
+    // ─── The keyboard's place on the page ──────────────────────────────────
+
+    /// The items the arrow keys move through, by column, each with its line there. Everything but
+    /// the board is one column.
+    fn places(&self, app: &App) -> Vec<(i32, Vec<(i32, i32)>)> {
+        let numbered = |ids: Vec<i32>| ids.into_iter().enumerate().map(|(i, id)| (i as i32, id)).collect();
+        match app.get_page() {
+            BOARD => self.board.borrow().iter().map(|(c, _)| (c.id, numbered(c.cards[..c.count()].iter().map(|(card, _)| card.id).collect()))).collect(),
+            LIST => {
+                let lines = self.lines.borrow();
+                vec![(-1, lines.iter().enumerate().filter(|(_, l)| !l.heading).map(|(i, l)| (i as i32, l.card.0.id)).collect())]
+            }
+            INBOX => {
+                let (decisions, reviews) = (app.get_inbox_decisions(), app.get_inbox_reviews());
+                let view = if decisions.row_count() > 0 && reviews.row_count() > 0 { app.get_inbox_view() } else { 0 };
+                let shown = |rows: ModelRc<InboxRow>, hidden_in: i32| rows.iter().filter(move |_| view != hidden_in).map(|r| r.id).collect::<Vec<_>>();
+                vec![(-1, numbered([shown(decisions, 2), shown(reviews, 1)].concat()))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn set_cursor(app: &App, column: i32, (row, id): (i32, i32)) {
+        app.set_cursor_column(column);
+        app.set_cursor_row(row);
+        app.set_cursor_id(id);
+    }
+
+    /// Finds the cursor's item again after the page changed. If it is gone, the one that took its
+    /// place is next.
+    fn settle_cursor(&self, app: &App) {
+        let id = app.get_cursor_id();
+        if id < 0 {
+            return;
+        }
+        let places = self.places(app);
+        if let Some((column, place)) = places.iter().find_map(|(c, items)| items.iter().find(|(_, i)| *i == id).map(|p| (*c, *p))) {
+            Self::set_cursor(app, column, place);
+            return;
+        }
+        let was = app.get_cursor_row();
+        let near = places
+            .iter()
+            .find(|(c, _)| *c == app.get_cursor_column())
+            .and_then(|(c, items)| Some((*c, *items.iter().find(|(r, _)| *r >= was).or(items.last())?)));
+        match near {
+            Some((column, place)) => Self::set_cursor(app, column, place),
+            None => Self::set_cursor(app, -1, (-1, -1)),
+        }
+    }
+
+    fn move_cursor(&self, way: &str) {
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        let places = self.places(&app);
+        let id = app.get_cursor_id();
+        let at = places.iter().enumerate().find_map(|(c, (_, items))| items.iter().position(|(_, i)| *i == id).map(|r| (c, r)));
+        let to = match at {
+            None => places.iter().position(|(_, items)| !items.is_empty()).map(|c| (c, 0)),
+            Some((c, r)) => {
+                let last = places[c].1.len() - 1;
+                // Sideways skips columns with nothing in them.
+                let beside = |c: usize| (c, r.min(places[c].1.len().saturating_sub(1)));
+                match way {
+                    "up" => Some((c, r.saturating_sub(1))),
+                    "down" => Some((c, (r + 1).min(last))),
+                    "page-up" => Some((c, r.saturating_sub(8))),
+                    "page-down" => Some((c, (r + 8).min(last))),
+                    "first" => Some((c, 0)),
+                    "last" => Some((c, last)),
+                    "left" => (0..c).rev().find(|&c| !places[c].1.is_empty()).map(beside),
+                    "right" => (c + 1..places.len()).find(|&c| !places[c].1.is_empty()).map(beside),
+                    _ => None,
+                }
+            }
+        };
+        if let Some((c, r)) = to {
+            Self::set_cursor(&app, places[c].0, places[c].1[r]);
+        }
+        app.set_cursor_shown(app.get_cursor_id() >= 0);
+    }
+
+    fn open_at_cursor(&self) {
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        if app.get_cursor_shown() && app.get_cursor_id() >= 0 {
+            self.open_item(app.get_cursor_id() as Id);
+            app.set_cursor_shown(true);
+        }
+    }
+
+    /// Carries the item the cursor is on one place over the board.
+    fn carry(&self, way: &str) {
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        if app.get_page() != BOARD || !app.get_cursor_shown() || self.s.borrow().archive {
+            return;
+        }
+        let places = self.places(&app);
+        let id = app.get_cursor_id();
+        let Some((c, r)) = places.iter().enumerate().find_map(|(c, (_, items))| items.iter().position(|(_, i)| *i == id).map(|r| (c, r))) else { return };
+        // The place is given by the card it goes before, or -1 for the end.
+        let before = |c: usize, r: usize| places[c].1.get(r).map_or(-1, |(_, id)| *id as Id);
+        let to = match way {
+            "up" if r > 0 => Some((c, before(c, r - 1))),
+            "down" if r + 1 < places[c].1.len() => Some((c, before(c, r + 2))),
+            "left" if c > 0 => Some((c - 1, before(c - 1, r))),
+            "right" if c + 1 < places.len() => Some((c + 1, before(c + 1, r))),
+            _ => None,
+        };
+        if let Some((c, before)) = to {
+            self.drop_item(id as Id, places[c].0 as Id, before);
+        }
+    }
+
     // ─── Menus ─────────────────────────────────────────────────────────────
 
     fn open_menu(&self, menu: Menu, items: Vec<MenuEntry>, x: f32, y: f32, sticky: bool) {
@@ -1296,10 +1607,13 @@ impl Ctrl {
         menus.set_y(y);
         menus.set_sticky(sticky);
         menus.set_open(true);
+        ui.global::<App>().set_menu_open(true);
     }
 
     fn close_menu(&self) {
-        self.ui().global::<Menus>().set_open(false);
+        let ui = self.ui();
+        ui.global::<Menus>().set_open(false);
+        ui.global::<App>().set_menu_open(false);
     }
 
     fn project_menu(&self, x: f32, y: f32) {
@@ -1310,7 +1624,7 @@ impl Ctrl {
         let dark = self.dark(s.theme_mode);
         let mut items = vec![head("Projects")];
         for (i, p) in s.projects.iter().enumerate() {
-            let tile = self.tile(&ui, dark, p);
+            let tile = self.tile(dark, p);
             items.push(MenuEntry {
                 glyph: 5,
                 colour: tile.colour,
@@ -1577,7 +1891,7 @@ impl Ctrl {
             (Menu::Project, "project-edit") => self.ask_edit_project(value),
             (Menu::Project, "project-icon") => self.ask_icon(value),
             (Menu::Project, "project-icon-remove") => {
-                self.change(self.store.set_project_icon(value, None));
+                self.change_icon(value, None);
             }
             (Menu::Project, "project-describe") => self.ask_describe_project(value),
             (Menu::Project, "project-delete") => self.ask_delete_project(value),
@@ -1606,7 +1920,7 @@ impl Ctrl {
                         s.f_priorities.insert(value);
                     }
                 }
-                self.reload();
+                self.filter();
                 self.view_menu(x, y);
             }
             (Menu::View, "f-kind") => {
@@ -1616,7 +1930,7 @@ impl Ctrl {
                         s.f_kinds.insert(value);
                     }
                 }
-                self.reload();
+                self.filter();
                 self.view_menu(x, y);
             }
             (Menu::View, "f-clear") => {
@@ -1630,11 +1944,7 @@ impl Ctrl {
             }
             (Menu::View, "archive") => {
                 self.close_menu();
-                {
-                    let mut s = self.s.borrow_mut();
-                    s.archive = !s.archive;
-                }
-                self.show_items();
+                self.toggle_archive();
             }
 
             (Menu::Card(_), "open") => self.open_item(value),
@@ -1703,6 +2013,10 @@ impl Ctrl {
         let ui = self.ui();
         let app = ui.global::<App>();
         app.set_comment_draft("".into());
+        // The arrow keys go on from here.
+        app.set_cursor_id(id as i32);
+        app.set_cursor_shown(false);
+        self.settle_cursor(&app);
         if app.get_page() == SETTINGS {
             app.set_page(BOARD);
         }
@@ -1795,7 +2109,18 @@ impl Ctrl {
                     line: b.line as i32,
                 })
                 .collect();
-            app.set_detail_blocks(model(blocks));
+            // Ticking a box changes one block: the others stay as they are, and so does what has
+            // the keyboard.
+            let shown = app.get_detail_blocks();
+            if !fresh && shown.row_count() == blocks.len() {
+                for (i, block) in blocks.into_iter().enumerate() {
+                    if shown.row_data(i).as_ref() != Some(&block) {
+                        shown.set_row_data(i, block);
+                    }
+                }
+            } else {
+                app.set_detail_blocks(model(blocks));
+            }
         }
         let comments: Vec<CommentRow> = self
             .store
@@ -2019,6 +2344,8 @@ impl Ctrl {
         }
         let ui = self.ui();
         let app = ui.global::<App>();
+        app.set_cal_current(now.due.as_deref().unwrap_or(&dates::today()).into());
+        app.set_cal_keyed(false);
         app.set_cal_x(x);
         app.set_cal_y(y);
         self.show_calendar();
@@ -2056,6 +2383,24 @@ impl Ctrl {
             let (year, month) = s.cal_month;
             s.cal_month = dates::shift_month(year, month, step);
         }
+        self.show_calendar();
+    }
+
+    /// Moves the day the arrow keys are on. The month shown follows it.
+    fn cal_move(&self, days: i32, months: i32) {
+        let ui = self.ui();
+        let app = ui.global::<App>();
+        let mut date = dates::add_days(&app.get_cal_current(), days as i64);
+        if months != 0 {
+            let (year, month) = dates::year_month(&date);
+            let (year, month) = dates::shift_month(year, month, months);
+            let day: u32 = date.get(8..).and_then(|d| d.parse().ok()).unwrap_or(1);
+            // The 31st goes to the last day of a shorter month.
+            date = (1..=day).rev().map(|d| format!("{year:04}-{month:02}-{d:02}")).find(|d| dates::valid(d)).unwrap_or(date);
+        }
+        self.s.borrow_mut().cal_month = dates::year_month(&date);
+        app.set_cal_current(date.into());
+        app.set_cal_keyed(true);
         self.show_calendar();
     }
 
@@ -2167,7 +2512,7 @@ impl Ctrl {
         });
         match read {
             Ok(bytes) => {
-                self.change(self.store.set_project_icon(id, Some(&bytes)));
+                self.change_icon(id, Some(&bytes));
             }
             Err(e) => self.fail(format!("That file couldn't be read: {e}")),
         }
@@ -2417,6 +2762,8 @@ impl Ctrl {
         match result {
             Ok(()) => {
                 self.close_prompt();
+                // What was agreed to may have replaced the whole board, pictures too.
+                self.s.borrow_mut().seen = -1;
                 self.reload();
                 // A label or module made from a chooser goes straight onto what was being chosen for.
                 if let Some((target, field, id)) = then {
@@ -2481,7 +2828,8 @@ impl Ctrl {
                     value: item.id as i32,
                     kind: 1,
                     state: status.map_or(1, |st| st.kind.as_i64() as i32),
-                    title: format!("{}   {}", item.key, item.title).into(),
+                    key: item.key.as_str().into(),
+                    title: item.title.as_str().into(),
                     hint: if item.archived { format!("{place}, archived").into() } else { place.into() },
                     ..Default::default()
                 });
@@ -2506,7 +2854,14 @@ impl Ctrl {
         command("New project", "", icons.get_folder(), Action::NewProject, &mut rows, &mut actions);
         command("Settings", "Ctrl ,", icons.get_settings(), Action::Page(3), &mut rows, &mut actions);
         command("Show or hide the sidebar", "Ctrl B", icons.get_sidebar(), Action::Sidebar, &mut rows, &mut actions);
-        command(if cfg!(windows) { "Theme: follow Windows" } else { "Theme: follow the system" }, "", icons.get_sun(), Action::Theme(0), &mut rows, &mut actions);
+        command(
+            if cfg!(windows) { "Theme: follow Windows" } else { "Theme: follow the system" },
+            "",
+            icons.get_sun(),
+            Action::Theme(0),
+            &mut rows,
+            &mut actions,
+        );
         command("Theme: dark", "", icons.get_sun(), Action::Theme(1), &mut rows, &mut actions);
         command("Theme: light", "", icons.get_sun(), Action::Theme(2), &mut rows, &mut actions);
 
@@ -2516,7 +2871,7 @@ impl Ctrl {
                 continue;
             }
             if q.is_empty() || p.name.to_lowercase().contains(&q) || p.key.to_lowercase().contains(&q) {
-                let tile = self.tile(&ui, dark, p);
+                let tile = self.tile(dark, p);
                 rows.push(PaletteRow {
                     id: "project".into(),
                     value: p.id as i32,
@@ -2550,13 +2905,7 @@ impl Ctrl {
             Action::NewItem => self.new_item(-1),
             Action::NewProject => self.ask_new_project(),
             Action::Sidebar => self.toggle_sidebar(),
-            Action::Archive => {
-                {
-                    let mut s = self.s.borrow_mut();
-                    s.archive = !s.archive;
-                }
-                self.show_items();
-            }
+            Action::Archive => self.toggle_archive(),
             Action::Theme(mode) => self.set_theme(mode),
         }
     }
@@ -2644,19 +2993,52 @@ mod tests {
         assert!(column(vec![card("A", "Bug")]) != column(vec![card("A", "Idea")]));
         assert!(column(vec![card("A", "Bug")]) != column(vec![card("A", "Bug"), card("B", "Bug")]));
         // What the interface is given has the labels back on the card.
-        let data = column(vec![card("A", "Bug")]).data();
-        assert_eq!(data.cards.row_data(0).unwrap().labels.row_data(0).unwrap().text, "Bug");
+        assert_eq!(card_data(&card("A", "Bug")).labels.row_data(0).unwrap().text, "Bug");
     }
 
     #[test]
-    fn rows_are_replaced_only_when_they_differ() {
+    fn a_list_becomes_the_new_one_whatever_changed() {
+        let lists: [&[i32]; 9] = [&[], &[1], &[1, 2, 3, 4], &[2, 1, 3, 4], &[1, 3, 4], &[4, 1, 2, 3], &[1, 2, 9, 3, 4], &[5, 6], &[1, 1, 1, 2]];
+        for was in lists {
+            for now in lists {
+                let shown = VecModel::from(was.to_vec());
+                revise(&shown, was, now, |n| *n);
+                assert_eq!(shown.iter().collect::<Vec<_>>(), now, "{was:?} to {now:?}");
+            }
+        }
+        // And over a long list, where it is replaced whole.
+        let (short, long) = (vec![0; 3], (0..100).collect::<Vec<i32>>());
+        let shown = VecModel::from(short.clone());
+        revise(&shown, &short, &long, |n| *n);
+        assert_eq!(shown.iter().collect::<Vec<_>>(), long);
+    }
+
+    #[test]
+    fn only_the_rows_that_changed_are_made_again() {
+        let was: Vec<i32> = (0..50).collect();
+        let mut now = was.clone();
+        now[20] = 99;
+        now.insert(30, 98);
+        let shown = VecModel::from(was.clone());
+        let made = Cell::new(0);
+        revise(&shown, &was, &now, |n| {
+            made.set(made.get() + 1);
+            *n
+        });
+        assert_eq!(shown.iter().collect::<Vec<_>>(), now);
+        assert!(made.get() <= 12, "{} rows were made again", made.get());
+    }
+
+    #[test]
+    fn a_shown_list_is_changed_in_place() {
         let shown = model(vec![chip("Bug"), chip("Idea")]);
-        let mut replaced = 0;
-        publish(shown.clone(), vec![chip("Bug"), chip("Idea")], |_| replaced += 1);
-        assert_eq!(replaced, 0);
-        publish(shown.clone(), vec![chip("Bug"), chip("Design")], |_| replaced += 1);
-        publish(shown.clone(), vec![chip("Bug")], |_| replaced += 1);
-        publish(ModelRc::default(), vec![chip("Bug")], |_| replaced += 1);
-        assert_eq!(replaced, 3);
+        for rows in [vec![chip("Bug"), chip("Design")], vec![chip("Design")], vec![], vec![chip("Bug")]] {
+            publish(shown.clone(), rows.clone(), |_| panic!("the list itself was replaced"));
+            assert_eq!(shown.iter().collect::<Vec<_>>(), rows);
+        }
+        // Before the first rows there is nothing to change.
+        let mut first = false;
+        publish(ModelRc::default(), vec![chip("Bug")], |_| first = true);
+        assert!(first);
     }
 }

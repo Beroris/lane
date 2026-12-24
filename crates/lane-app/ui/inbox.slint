@@ -1,13 +1,15 @@
 import { Theme, Icons } from "theme.slint";
-import { App, InboxRow } from "state.slint";
-import { Icon, Button, StatusIcon, PriorityIcon, ProjectTile, Segmented, ScrollView } from "widgets.slint";
+import { App, Keyboard, InboxRow } from "state.slint";
+import { Icon, Button, StatusIcon, PriorityIcon, ProjectTile, Segmented, ScrollView, Cursor, EmptyState } from "widgets.slint";
 import { PageHeader } from "header.slint";
 
 // An item waiting on the user. Its buttons take the place of its dates under the pointer; a click
 // anywhere else opens it.
 component Entry inherits Rectangle {
     in property <InboxRow> entry;
-    property <bool> over: ta.has-hover || back.hovered || yes.hovered;
+    property <bool> marked: Keyboard.on-page && App.cursor-shown && App.cursor-id == entry.id;
+    property <bool> over: ta.has-hover || back.hovered || yes.hovered || marked || back.focused || yes.focused;
+    callback shown(length);
     height: 52px;
     border-radius: Theme.radius-small;
     background: App.open-id == entry.id ? Theme.selection : ta.pressed ? Theme.pressed : over ? Theme.hover : transparent;
@@ -100,6 +102,10 @@ component Entry inherits Rectangle {
             clicked => { App.approve(root.entry.id); }
         }
     }
+    if root.marked: Cursor {
+        here => { root.shown(root.absolute-position.y); }
+        menu => { App.card-menu(root.entry.id, root.absolute-position.x + 42px, root.absolute-position.y + 40px); }
+    }
 }
 
 component Group inherits VerticalLayout {
@@ -138,7 +144,8 @@ component Group inherits VerticalLayout {
             }
         }
     }
-    for one in root.entries: Entry { entry: one; }
+    callback shown(length);
+    for one in root.entries: Entry { entry: one; shown(top) => { root.shown(top); } }
     Rectangle { height: 14px; }
 }
 
@@ -160,25 +167,10 @@ export component InboxPage inherits Rectangle {
                 selected <=> App.inbox-view;
             }
         }
-        if App.inbox-count == 0: Rectangle {
-            VerticalLayout {
-                alignment: center;
-                spacing: 6px;
-                Text {
-                    text: "Nothing is waiting on you";
-                    color: Theme.text;
-                    font-size: Theme.heading;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: "Items in review show here, from every project, and so do the ones labelled Waiting on me.";
-                    color: Theme.secondary;
-                    font-size: Theme.body;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-            }
+        if App.inbox-count == 0: EmptyState {
+            icon: Icons.inbox;
+            title: "Nothing is waiting on you";
+            about: "Items in review show here, from every project, and so do the ones labelled Waiting on me.";
         }
         if App.inbox-count > 0: sv := ScrollView {
             property <int> view: root.view;
@@ -195,12 +187,14 @@ export component InboxPage inherits Rectangle {
                     title: "Needs your answer";
                     about: "Approve tells the agent to go ahead";
                     entries: App.inbox-decisions;
+                    shown(top) => { sv.reveal(top, 52px); }
                 }
                 if App.inbox-reviews.length > 0 && root.view != 1: Group {
                     title: "To review";
                     about: "Approve moves it to done";
                     review: true;
                     entries: App.inbox-reviews;
+                    shown(top) => { sv.reveal(top, 52px); }
                 }
             }
         }

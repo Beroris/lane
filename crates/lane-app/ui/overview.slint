@@ -1,6 +1,6 @@
 import { Theme, Icons } from "theme.slint";
 import { App, ActivityRow } from "state.slint";
-import { Icon, Button, StatusIcon, ScrollView, Avatar } from "widgets.slint";
+import { Icon, Button, StatusIcon, ScrollView, Avatar, Keyable } from "widgets.slint";
 import { PageHeader } from "header.slint";
 
 component Panel inherits Rectangle {
@@ -63,6 +63,10 @@ component ActivityLine inherits Rectangle {
         enabled: root.entry.item-id >= 0;
         mouse-cursor: pointer;
         clicked => { App.open-item(root.entry.item-id); }
+    }
+    Keyable {
+        enabled: root.entry.item-id >= 0;
+        pressed => { App.open-item(root.entry.item-id); }
     }
 }
 

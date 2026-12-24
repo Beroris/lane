@@ -14,8 +14,9 @@ pub struct Project {
     /// Its colour in the interface, as "#rrggbb".
     pub colour: String,
     pub created_at: i64,
-    /// The picture chosen for it, as a small PNG (see `icon`). Without one its tile shows letters.
-    pub icon: Option<Vec<u8>>,
+    /// The size in bytes of the picture chosen for it. Without one its tile shows letters. The
+    /// picture itself comes from `Store::icons`.
+    pub icon: Option<i64>,
 }
 
 /// What a column means, whatever it is called. Decides its icon and what counts as done.

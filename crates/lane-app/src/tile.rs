@@ -27,7 +27,8 @@ pub struct Tile {
     pub has_picture: bool,
 }
 
-/// The pictures already drawn, so a reload doesn't decode and scale them again.
+/// The projects' pictures, drawn. They are read from the board only when they may have changed
+/// (see `load`), since a reload happens far more often than that.
 #[derive(Default)]
 pub struct Tiles {
     /// By project: what the stored picture hashed to, the side it was drawn at, and the result.
@@ -35,11 +36,10 @@ pub struct Tiles {
 }
 
 impl Tiles {
-    /// The tile for a project. `scale` is the window's scale factor: the picture is drawn at
-    /// exactly the pixels it covers, so it is never stretched on screen.
-    pub fn tile(&mut self, project: &Project, dark: bool, scale: f32) -> Tile {
+    /// The tile for a project.
+    pub fn tile(&self, project: &Project, dark: bool) -> Tile {
         let (fill, ink) = lettering(rgb(&project.colour), dark);
-        let picture = project.icon.as_deref().and_then(|png| self.picture(project.id, png, scale));
+        let picture = project.icon.and_then(|_| self.drawn.get(&project.id)).map(|(_, _, image)| image.clone());
         Tile {
             letters: icon::letters(&project.name).into(),
             colour: Color::from_argb_u8((TINT * 255.0).round() as u8, fill.0, fill.1, fill.2),
@@ -49,26 +49,32 @@ impl Tiles {
         }
     }
 
-    /// Forgets the pictures of projects that no longer exist.
-    pub fn keep(&mut self, projects: &[Project]) {
-        self.drawn.retain(|id, _| projects.iter().any(|p| p.id == *id));
+    /// Takes the stored pictures and draws the ones that are new. `scale` is the window's scale
+    /// factor: a picture is drawn at exactly the pixels it covers, so it is never stretched on
+    /// screen.
+    pub fn load(&mut self, icons: &[(Id, Vec<u8>)], scale: f32) {
+        self.drawn.retain(|id, _| icons.iter().any(|(with, _)| with == id));
+        for (id, png) in icons {
+            if !self.draw(*id, png, scale) {
+                self.drawn.remove(id);
+            }
+        }
     }
 
-    fn picture(&mut self, id: Id, png: &[u8], scale: f32) -> Option<Image> {
+    /// Whether there is a picture to show for it afterwards.
+    fn draw(&mut self, id: Id, png: &[u8], scale: f32) -> bool {
         let side = (SIDE * scale).round().clamp(1.0, 512.0) as u32;
         let mut hasher = DefaultHasher::new();
         png.hash(&mut hasher);
         let stamp = hasher.finish();
-        if let Some((was, at, image)) = self.drawn.get(&id)
-            && (*was, *at) == (stamp, side)
-        {
-            return Some(image.clone());
+        if self.drawn.get(&id).is_some_and(|(was, at, _)| (*was, *at) == (stamp, side)) {
+            return true;
         }
-        let mut rgba = icon::pixels(png, side)?;
+        let Some(mut rgba) = icon::pixels(png, side) else { return false };
         round_corners(&mut rgba, side, CORNER * side as f32 / SIDE);
         let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, side, side));
-        self.drawn.insert(id, (stamp, side, image.clone()));
-        Some(image)
+        self.drawn.insert(id, (stamp, side, image));
+        true
     }
 }
 

@@ -1,6 +1,6 @@
 import { Theme, Icons } from "theme.slint";
-import { App } from "state.slint";
-import { Icon, IconButton, Button, Divider } from "widgets.slint";
+import { App, Keyboard } from "state.slint";
+import { Icon, IconButton, Button, Divider, EmptyState } from "widgets.slint";
 
 // The strip across the top of a page: where you are, then the page's own buttons.
 export component PageHeader inherits Rectangle {
@@ -76,7 +76,10 @@ export component FilterBar inherits Rectangle {
             text: App.showing-archive ? "Back to the board" : "Clear";
             kind: 3;
             height: 26px;
-            clicked => { App.clear-filters(); }
+            clicked => {
+                App.clear-filters();
+                Keyboard.to-page += 1;
+            }
         }
     }
     Divider { y: parent.height - 1px; }
@@ -99,5 +102,33 @@ export component ItemActions inherits HorizontalLayout {
         keys: "C";
         y: (parent.height - self.height) / 2;
         clicked => { App.new-item(-1); }
+    }
+}
+
+// Over the board or list when it shows no items: why, and what to do.
+export component NoItems inherits Rectangle {
+    // Only the words and button stand in the way of what is behind.
+    height: 200px;
+    if App.total == 0: EmptyState {
+        icon: App.showing-archive ? Icons.archive : Icons.board;
+        title: App.showing-archive ? "Nothing is archived" : "No items yet";
+        about: App.showing-archive ? "Archive an item from its menu to take it off the board. It waits here and can be put back." : "Press C to add the first one, or let an agent fill the board.";
+        if !App.showing-archive: Button {
+            text: "New item";
+            icon: Icons.plus;
+            clicked => { App.new-item(-1); }
+        }
+    }
+    if App.total > 0: EmptyState {
+        icon: Icons.filter;
+        title: "Nothing matches these filters";
+        about: "All " + App.total + " items are hidden.";
+        Button {
+            text: "Clear filters";
+            clicked => {
+                App.clear-filters();
+                Keyboard.to-page += 1;
+            }
+        }
     }
 }

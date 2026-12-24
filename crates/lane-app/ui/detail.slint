@@ -1,6 +1,6 @@
 import { Theme, Icons } from "theme.slint";
-import { App, MdBlock, CommentRow, ActivityRow } from "state.slint";
-import { Icon, IconButton, Button, StatusIcon, PriorityIcon, KindIcon, LabelChip, Segmented, Field, Divider, ScrollView, Avatar } from "widgets.slint";
+import { App, Keyboard, MdBlock, CommentRow, ActivityRow } from "state.slint";
+import { Icon, IconButton, Button, StatusIcon, PriorityIcon, KindIcon, LabelChip, Segmented, Field, Divider, ScrollView, Avatar, Keyable } from "widgets.slint";
 
 // One block of a description. Sized from its own text at its own width, so long paragraphs
 // take the room they need.
@@ -13,7 +13,10 @@ component MdBlockView inherits Rectangle {
     property <bool> plain: b.kind == 1 || b.kind == 4;
     property <length> indent: b.kind == 6 ? 28px : listed ? 24px : b.kind == 5 ? 12px : 0px;
     property <length> inset: b.kind == 4 ? 10px : 0px;
-    height: b.kind == 7 ? 9px : plain ? words.preferred-height + inset * 2 : max(18px, rich.preferred-height);
+    // A heading stands apart from what comes before it, closer to what it is over.
+    in property <bool> first;
+    property <length> lead: b.kind == 1 && !first ? 8px : 0px;
+    height: b.kind == 7 ? 9px : plain ? words.preferred-height + inset * 2 + lead : max(18px, rich.preferred-height);
 
     // Code sits on a quiet block.
     if root.b.kind == 4: Rectangle {
@@ -33,11 +36,11 @@ component MdBlockView inherits Rectangle {
     words := Text {
         visible: root.plain;
         x: root.inset;
-        y: root.inset;
+        y: root.inset + root.lead;
         width: parent.width - root.inset * 2;
         text: root.plain ? root.b.text : "";
         color: Theme.text;
-        font-family: root.b.kind == 4 ? "Cascadia Mono" : "Geist";
+        font-family: root.b.kind == 4 ? Theme.mono : "Geist";
         font-size: root.b.kind == 4 ? Theme.small : root.b.level == 1 ? 17px : root.b.level == 2 ? 15px : 13px;
         font-weight: root.b.kind == 4 ? 400 : 600;
         wrap: word-wrap;
@@ -99,6 +102,13 @@ component MdBlockView inherits Rectangle {
             mouse-cursor: pointer;
             clicked => { root.toggle(root.b.line); }
         }
+        Keyable {
+            x: -3px;
+            y: -3px;
+            width: 20px;
+            height: 20px;
+            pressed => { root.toggle(root.b.line); }
+        }
     }
 }
 
@@ -108,8 +118,9 @@ export component MdView inherits VerticalLayout {
     callback toggle(int);
     callback edit();
     spacing: 7px;
-    for b in root.blocks: MdBlockView {
+    for b[i] in root.blocks: MdBlockView {
         b: b;
+        first: i == 0;
         toggle(line) => { root.toggle(line); }
         edit => { root.edit(); }
     }
@@ -147,6 +158,7 @@ component Prop inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => { root.pick(value.absolute-position.x, value.absolute-position.y + value.height + 4px); }
             }
+            Keyable { pressed => { root.pick(value.absolute-position.x, value.absolute-position.y + value.height + 4px); } }
         }
         Rectangle { horizontal-stretch: 1; }
     }
@@ -233,6 +245,7 @@ component HistoryView inherits Rectangle {
             mouse-cursor: pointer;
             clicked => { App.put-back(root.entry.id); }
         }
+        Keyable { pressed => { App.put-back(root.entry.id); } }
     }
 }
 
@@ -251,6 +264,8 @@ export component DetailPanel inherits Rectangle {
         running: !root.ready;
         triggered => { root.ready = true; }
     }
+    property <int> entered: Keyboard.to-panel;
+    changed entered => { more.focus(); }
 
     Rectangle {
         x: root.slide;
@@ -281,7 +296,7 @@ export component DetailPanel inherits Rectangle {
                     font-size: Theme.small;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                IconButton {
+                more := IconButton {
                     icon: Icons.more;
                     tip: "More";
                     clicked => { App.detail-menu(self.left, self.bottom + 4px); }
@@ -348,12 +363,13 @@ export component DetailPanel inherits Rectangle {
                             selection-background-color: Theme.accent-fill;
                             selection-foreground-color: Theme.text;
                             accessible-label: "Title";
+                            enabled: Keyboard.layer == 0;
                             changed has-focus => {
                                 if !self.has-focus { App.detail-commit(); }
                             }
                             key-pressed(e) => {
                                 if e.text == Key.Return || e.text == Key.Escape {
-                                    self.clear-focus();
+                                    Keyboard.to-page += 1;
                                     return accept;
                                 }
                                 reject
@@ -430,19 +446,31 @@ export component DetailPanel inherits Rectangle {
                             toggle(line) => { App.toggle-check(line); }
                             edit => { root.editing = true; }
                         }
+                        Keyable {
+                            x: -6px;
+                            y: -5px;
+                            width: parent.width + 12px;
+                            height: parent.height + 10px;
+                            pressed => { root.editing = true; }
+                        }
                     }
                     if !root.editing && App.detail-description == "": Rectangle {
                         height: 28px;
                         Text {
                             x: 0;
                             text: "Add a description. Markdown works.";
-                            color: Theme.faint;
+                            color: Theme.tertiary;
                             font-size: Theme.body;
                             vertical-alignment: center;
                         }
                         TouchArea {
                             mouse-cursor: MouseCursor.text;
                             clicked => { root.editing = true; }
+                        }
+                        Keyable {
+                            x: -6px;
+                            width: parent.width + 12px;
+                            pressed => { root.editing = true; }
                         }
                     }
                     if root.editing: Rectangle {
@@ -468,6 +496,7 @@ export component DetailPanel inherits Rectangle {
                             selection-background-color: Theme.accent-fill;
                             selection-foreground-color: Theme.text;
                             accessible-label: "Description";
+                            enabled: Keyboard.layer == 0;
                             init => { self.focus(); }
                             changed has-focus => {
                                 if !self.has-focus {
@@ -477,7 +506,7 @@ export component DetailPanel inherits Rectangle {
                             }
                             key-pressed(e) => {
                                 if e.text == Key.Escape || (e.text == Key.Return && e.modifiers.control) {
-                                    self.clear-focus();
+                                    Keyboard.to-page += 1;
                                     return accept;
                                 }
                                 reject

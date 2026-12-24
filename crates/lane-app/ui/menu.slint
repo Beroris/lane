@@ -3,6 +3,7 @@
 // the item picked.
 
 import { Theme, Icons } from "theme.slint";
+import { App, Keyboard } from "state.slint";
 import { Icon, StatusIcon, PriorityIcon, KindIcon, ProjectTile, ScrollView } from "widgets.slint";
 
 export struct MenuEntry {
@@ -168,6 +169,7 @@ export component MenuHost inherits Rectangle {
 
     public function close() {
         Menus.open = false;
+        App.menu-open = false;
         root.closed();
     }
     function pick(i: int) {
@@ -234,10 +236,17 @@ export component MenuHost inherits Rectangle {
             if e.text == Key.Escape { root.close(); return accept; }
             if e.text == Key.DownArrow { root.cur = Menus.next-item(root.cur, 1); return accept; }
             if e.text == Key.UpArrow { root.cur = Menus.next-item(root.cur < 0 ? 0 : root.cur, -1); return accept; }
+            if e.text == Key.Home { root.cur = Menus.next-item(-1, 1); return accept; }
+            if e.text == Key.End { root.cur = Menus.next-item(Menus.items.length, -1); return accept; }
             if e.text == Key.Return || e.text == " " { root.pick(root.cur); return accept; }
             // Anything else (Tab, a letter) is swallowed while the menu is open.
             accept
         }
     }
-    init => { fs.focus(); }
+    init => {
+        fs.focus();
+        // Opened from the keyboard, it starts on its first item.
+        if Keyboard.opener != 0 || (App.cursor-shown && Keyboard.by-key) { root.cur = Menus.next-item(-1, 1); }
+        Keyboard.by-key = false;
+    }
 }

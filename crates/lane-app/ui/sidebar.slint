@@ -1,6 +1,11 @@
 import { Theme, Icons } from "theme.slint";
 import { App, SideEntry } from "state.slint";
-import { Icon, IconButton, ProjectTile, ScrollView } from "widgets.slint";
+import { Icon, IconButton, Keyable, ProjectTile, ScrollView } from "widgets.slint";
+
+// A control in the sidebar. One slid out of sight can't be reached.
+component SideKey inherits Keyable {
+    layer: App.sidebar-hidden ? -1 : 0;
+}
 
 // One page in the sidebar: icon, name, a quiet fill on the current one.
 component NavItem inherits Rectangle {
@@ -56,6 +61,7 @@ component NavItem inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { App.navigate(root.index); }
     }
+    SideKey { pressed => { App.navigate(root.index); } }
 }
 
 // The heading over the modules or the labels, with a button to add one.
@@ -79,6 +85,7 @@ component SectionHead inherits Rectangle {
         IconButton {
             icon: Icons.plus;
             tip: root.tip;
+            layer: App.sidebar-hidden ? -1 : 0;
             size: 24px;
             glyph: 13px;
             y: (parent.height - self.height) / 2;
@@ -145,6 +152,17 @@ component SideRow inherits Rectangle {
         }
         clicked => { root.toggled(); }
     }
+    key := SideKey {
+        pressed => { root.toggled(); }
+        key-pressed(e) => {
+            // The same menu as the right button's.
+            if e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {
+                root.menu(self.absolute-position.x + 24px, self.absolute-position.y + self.height);
+                return accept;
+            }
+            key.act(e)
+        }
+    }
 }
 
 export component Sidebar inherits Rectangle {
@@ -197,6 +215,7 @@ export component Sidebar inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => { App.project-menu(project.absolute-position.x, project.absolute-position.y + project.height + 4px); }
             }
+            SideKey { pressed => { App.project-menu(project.absolute-position.x, project.absolute-position.y + project.height + 4px); } }
         }
 
         // Search: opens the palette.
@@ -217,6 +236,7 @@ export component Sidebar inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => { App.open-palette(); }
             }
+            SideKey { pressed => { App.open-palette(); } }
         }
         Rectangle { height: 6px; }
 
@@ -246,7 +266,7 @@ export component Sidebar inherits Rectangle {
                 }
                 if App.modules.length == 0: Text {
                     text: "Group items by milestone or area.";
-                    color: Theme.faint;
+                    color: Theme.tertiary;
                     font-size: Theme.small;
                     x: 10px;
                     height: 24px;
@@ -262,7 +282,7 @@ export component Sidebar inherits Rectangle {
                 }
                 if App.labels.length == 0: Text {
                     text: "Tag items to filter the board.";
-                    color: Theme.faint;
+                    color: Theme.tertiary;
                     font-size: Theme.small;
                     x: 10px;
                     height: 24px;
@@ -303,6 +323,10 @@ export component Sidebar inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { App.switch-project(p.id); }
                 }
+                accessible-role: button;
+                accessible-label: p.name;
+                accessible-action-default => { App.switch-project(p.id); }
+                SideKey { pressed => { App.switch-project(p.id); } }
                 Tooltip {
                     Rectangle {
                         background: Theme.panel;
@@ -323,6 +347,7 @@ export component Sidebar inherits Rectangle {
             IconButton {
                 icon: Icons.plus;
                 tip: "New project";
+                layer: App.sidebar-hidden ? -1 : 0;
                 size: 24px;
                 glyph: 13px;
                 x: 4px + mod(App.projects.length, strip.across) * 27px;

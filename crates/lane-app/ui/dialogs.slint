@@ -1,7 +1,7 @@
 import { Theme, Icons } from "theme.slint";
-import { App, CalDay, PaletteRow } from "state.slint";
+import { App, Keyboard, CalDay, PaletteRow } from "state.slint";
 import { Menus } from "menu.slint";
-import { Icon, IconButton, Button, StatusIcon, PriorityIcon, KindIcon, LabelChip, Field, LongField, Divider, ProjectTile, ScrollView } from "widgets.slint";
+import { Icon, IconButton, Button, StatusIcon, PriorityIcon, KindIcon, LabelChip, Field, LongField, Divider, ProjectTile, ScrollView, ListView, Keyable, FocusRing } from "widgets.slint";
 
 // A panel in the middle of the window over a dimmed page. A click outside it closes it.
 component Dialog inherits Rectangle {
@@ -77,14 +77,21 @@ component FieldChip inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.pick(root.absolute-position.x, root.absolute-position.y + root.height + 4px); }
     }
+    Keyable {
+        layer: 1;
+        pressed => { root.pick(root.absolute-position.x, root.absolute-position.y + root.height + 4px); }
+    }
 }
 
 // The form for a new item.
 export component Composer inherits Dialog {
     // A chooser opened from the form has closed: typing goes back to the title.
-    property <bool> choosing: Menus.open || App.cal-open;
+    property <bool> choosing: Menus.open || App.cal-open || App.prompt-open;
     changed choosing => {
-        if !choosing { title.focus(); }
+        if !choosing {
+            title.focus();
+            Keyboard.give-back();
+        }
     }
     panel-width: 620px;
     rise: 0.3;
@@ -136,6 +143,7 @@ export component Composer inherits Dialog {
                 selection-background-color: Theme.accent-fill;
                 selection-foreground-color: Theme.text;
                 accessible-label: "Title";
+                enabled: Keyboard.layer == 1;
                 accepted => { App.composer-submit(); }
                 key-pressed(e) => {
                     if e.text == Key.Escape {
@@ -153,7 +161,7 @@ export component Composer inherits Dialog {
                 x: 0;
                 height: parent.height;
                 text: "What needs doing?";
-                color: Theme.faint;
+                color: Theme.tertiary;
                 font-size: 18px;
                 font-weight: 600;
                 vertical-alignment: center;
@@ -176,6 +184,7 @@ export component Composer inherits Dialog {
                 selection-background-color: Theme.accent-fill;
                 selection-foreground-color: Theme.text;
                 accessible-label: "Description";
+                enabled: Keyboard.layer == 1;
                 key-pressed(e) => {
                     if e.text == Key.Escape {
                         App.composer-cancel();
@@ -192,7 +201,7 @@ export component Composer inherits Dialog {
                 x: 0;
                 y: 0;
                 text: "Add a description. Markdown works.";
-                color: Theme.faint;
+                color: Theme.tertiary;
                 font-size: Theme.body;
             }
         }
@@ -277,14 +286,20 @@ export component Composer inherits Dialog {
                 mouse-cursor: pointer;
                 clicked => { App.composer-more = !App.composer-more; }
             }
+            Keyable {
+                layer: 1;
+                pressed => { App.composer-more = !App.composer-more; }
+            }
         }
         Rectangle { horizontal-stretch: 1; }
         Button {
+            layer: 1;
             text: "Cancel";
             kind: 3;
             clicked => { App.composer-cancel(); }
         }
         Button {
+            layer: 1;
             text: "Add item";
             kind: 1;
             keys: "Enter";
@@ -339,6 +354,7 @@ export component PromptDialog inherits Dialog {
             spacing: 5px;
             Text { text: App.prompt-label1; color: Theme.secondary; font-size: Theme.small; }
             if App.prompt-long: LongField {
+                layer: 2;
                 text <=> App.prompt-text1;
                 hint: App.prompt-hint1;
                 init => { self.focus-me(); }
@@ -346,6 +362,7 @@ export component PromptDialog inherits Dialog {
                 escaped => { App.prompt-cancel(); }
             }
             if !App.prompt-long: Field {
+                layer: 2;
                 text <=> App.prompt-text1;
                 hint: App.prompt-hint1;
                 init => {
@@ -360,6 +377,7 @@ export component PromptDialog inherits Dialog {
             spacing: 5px;
             Text { text: App.prompt-label2; color: Theme.secondary; font-size: Theme.small; }
             Field {
+                layer: 2;
                 text <=> App.prompt-text2;
                 hint: App.prompt-hint2;
                 accepted => { App.prompt-submit(); }
@@ -393,6 +411,11 @@ export component PromptDialog inherits Dialog {
                         mouse-cursor: pointer;
                         clicked => { App.prompt-colour = i; }
                     }
+                    Keyable {
+                        layer: 2;
+                        corner: 13px;
+                        pressed => { App.prompt-colour = i; }
+                    }
                 }
             }
         }
@@ -407,10 +430,12 @@ export component PromptDialog inherits Dialog {
             spacing: 8px;
             alignment: end;
             Button {
+                layer: 2;
                 text: "Cancel";
                 clicked => { App.prompt-cancel(); }
             }
             Button {
+                layer: 2;
                 text: App.prompt-action;
                 keys: App.prompt-long ? "Ctrl Enter" : "";
                 kind: App.prompt-danger ? 2 : 1;
@@ -441,6 +466,7 @@ component DayCell inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { App.cal-pick(root.day.date); }
     }
+    if App.cal-keyed && App.cal-current == root.day.date: FocusRing { }
 }
 
 component Preset inherits Rectangle {
@@ -549,10 +575,21 @@ export component CalendarPopup inherits Rectangle {
                 App.cal-close();
                 return accept;
             }
+            if e.text == Key.LeftArrow { App.cal-move(-1, 0); }
+            if e.text == Key.RightArrow { App.cal-move(1, 0); }
+            if e.text == Key.UpArrow { App.cal-move(-7, 0); }
+            if e.text == Key.DownArrow { App.cal-move(7, 0); }
+            if e.text == Key.PageUp { App.cal-move(0, -1); }
+            if e.text == Key.PageDown { App.cal-move(0, 1); }
+            if e.text == Key.Return || e.text == " " { App.cal-pick(App.cal-current); }
+            if (e.text == Key.Delete || e.text == Key.Backspace) && App.cal-has-date { App.cal-pick(""); }
             accept
         }
     }
-    init => { fs.focus(); }
+    init => {
+        fs.focus();
+        if Keyboard.opener != 0 { App.cal-keyed = true; }
+    }
 }
 
 component PaletteLine inherits Rectangle {
@@ -584,6 +621,13 @@ component PaletteLine inherits Rectangle {
                 picture: root.entry.picture;
                 has-picture: root.entry.has-picture;
             }
+        }
+        if root.entry.key != "": Text {
+            text: root.entry.key;
+            color: Theme.tertiary;
+            font-size: Theme.small;
+            width: 62px;
+            overflow: elide;
         }
         Text {
             text: root.entry.title;
@@ -653,6 +697,8 @@ export component Palette inherits Dialog {
                         App.palette-close();
                         return accept;
                     }
+                    // There is nothing else here to go to.
+                    if e.text == Key.Tab || e.text == Key.Backtab { return accept; }
                     if e.text == Key.DownArrow {
                         App.palette-current = min(App.palette-rows.length - 1, App.palette-current + 1);
                         root.follow();
