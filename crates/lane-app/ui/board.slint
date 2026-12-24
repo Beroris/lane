@@ -173,25 +173,16 @@ component Column inherits Rectangle {
             Drag.column = -1;
         }
     }
-    // The line the arrow keys are on, if it is in this column, and the one last known to be in view.
+    // The line the arrow keys are on, if it is in this column.
     property <int> cursor: Keyboard.on-page && App.cursor-shown && App.cursor-column == column.id ? App.cursor-row : -1;
-    property <int> seen: -1;
-    // The cursor moved to a card here.
+    // A key went to a card here.
     callback entered();
-    changed cursor => {
-        seen = -1;
-        if cursor >= 0 { root.entered(); }
-    }
-    // Its menu was asked for, perhaps after it was scrolled out of view.
-    property <int> asked: App.cursor-menu;
-    changed asked => {
-        seen = -1;
-        if cursor >= 0 { root.entered(); }
-    }
+    property <int> follow: App.cursor-follow;
+    changed follow => { if cursor >= 0 { root.entered(); } }
     // The cursor went to a card that isn't drawn, so nothing has shown it.
     Timer {
         interval: 30ms;
-        running: root.cursor >= 0 && root.seen != root.cursor;
+        running: root.cursor >= 0 && Keyboard.seen != App.cursor-follow;
         triggered => { list.seek(root.cursor, root.column.count); }
     }
     width: 296px;
@@ -274,12 +265,8 @@ component Column inherits Rectangle {
                     visible: !slot.end;
                     card: card;
                     if i == root.cursor: Cursor {
-                        place: i;
                         border-radius: Theme.radius;
-                        here => {
-                            list.reveal(slot.top, slot.height - slot.gap);
-                            root.seen = i;
-                        }
+                        here => { list.reveal(slot.top, slot.height - slot.gap); }
                         menu => { App.card-menu(card.id, self.absolute-position.x + 24px, self.absolute-position.y + 30px); }
                     }
                 }

@@ -132,7 +132,7 @@ export component MainWindow inherits Window {
         if App.cursor-shown && App.cursor-id >= 0 {
             Keyboard.by-key = true;
             Keyboard.menu-wanted = true;
-            App.cursor-menu += 1;
+            App.cursor-follow += 1;
         }
     }
     // The name of an arrow key's way, or "" for another key.

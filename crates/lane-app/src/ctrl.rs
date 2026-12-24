@@ -1424,6 +1424,7 @@ impl Ctrl {
             Self::set_cursor(&app, -1, (-1, -1));
         }
         self.settle_cursor(&app);
+        Self::follow_cursor(&app);
     }
 
     fn toggle_sidebar(&self) {
@@ -1567,6 +1568,11 @@ impl Ctrl {
         app.set_cursor_id(id);
     }
 
+    /// Has the page scroll to the cursor's item.
+    fn follow_cursor(app: &App) {
+        app.set_cursor_follow(app.get_cursor_follow() + 1);
+    }
+
     /// Finds the cursor's item again after the page changed. If it is gone, the one that took its
     /// place is next.
     fn settle_cursor(&self, app: &App) {
@@ -1619,6 +1625,7 @@ impl Ctrl {
             Self::set_cursor(&app, places[c].0, places[c].1[r]);
         }
         app.set_cursor_shown(app.get_cursor_id() >= 0);
+        Self::follow_cursor(&app);
     }
 
     fn open_at_cursor(&self) {
@@ -1651,6 +1658,7 @@ impl Ctrl {
         };
         if let Some((c, before)) = to {
             self.drop_item(id as Id, places[c].0 as Id, before);
+            Self::follow_cursor(&app);
         }
     }
 
@@ -2256,6 +2264,12 @@ impl Ctrl {
         self.flush_detail();
         let Some(id) = self.s.borrow().detail else { return };
         let Ok(item) = self.store.item(id) else { return };
+        // The line is one of the text on screen. An agent may just have written another.
+        if item.description != self.s.borrow().loaded_description {
+            self.reload();
+            self.notice("The description had just changed, so nothing was ticked", 1);
+            return;
+        }
         let Some(description) = md::toggle(&item.description, line.max(0) as usize) else { return };
         self.change(self.store.update_item(
             id,

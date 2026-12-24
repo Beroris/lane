@@ -635,14 +635,11 @@ export component ListView inherits ScrollView {
 
 // Marks the item the arrow keys are on, and shows it if it is out of sight.
 export component Cursor inherits FocusRing {
-    // The row is there to be seen.
+    // The row is there to be seen, and hasn't been since the keyboard last went to it.
     callback here();
     callback menu();
-    // Its place in the list. Rows coming or going above it move it without drawing it afresh.
-    in property <int> place;
-    changed place => { settled = false; }
-    property <int> asked: App.cursor-menu;
-    changed asked => { settled = false; }
+    property <int> follow: App.cursor-follow;
+    changed follow => { settled = false; }
     property <bool> settled;
     // Its place is known only once it has been laid out.
     Timer {
@@ -650,7 +647,11 @@ export component Cursor inherits FocusRing {
         running: !root.settled;
         triggered => {
             root.settled = true;
-            root.here();
+            // Not when it only came back into being, as by scrolling past it or an agent's change.
+            if Keyboard.seen != App.cursor-follow {
+                Keyboard.seen = App.cursor-follow;
+                root.here();
+            }
             if Keyboard.menu-wanted {
                 Keyboard.menu-wanted = false;
                 root.menu();

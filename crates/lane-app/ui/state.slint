@@ -279,8 +279,9 @@ export global App {
     callback cursor-open();
     // Carries the item one place that way, as dragging it would.
     callback cursor-carry(string);
-    // Raised to open the menu of the item the cursor is on.
-    in-out property <int> cursor-menu;
+    // Raised when a key goes to the cursor's item, so the page scrolls to it. Not when an agent's
+    // change moves the item: the user may be looking elsewhere.
+    in-out property <int> cursor-follow;
     // What the page lists changed without its items being read again.
     callback cursor-settle();
     callback clear-filters();
@@ -435,6 +436,8 @@ export global Keyboard {
     in-out property <bool> by-key;
     // That menu waits for its item to be scrolled into view.
     in-out property <bool> menu-wanted;
+    // The last `App.cursor-follow` that was scrolled to.
+    in-out property <int> seen;
     // A menu's item is being picked with a key.
     in-out property <bool> picking;
 
