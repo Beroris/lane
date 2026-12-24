@@ -182,7 +182,8 @@ export component MainWindow inherits Window {
                         return accept;
                     }
                     if e.text == Key.Return {
-                        App.cursor-open();
+                        // Held, it may have been meant for a dialog or a field that has gone.
+                        if !e.repeat { App.cursor-open(); }
                         return accept;
                     }
                     if e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {

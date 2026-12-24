@@ -71,7 +71,8 @@ enum Prompt {
     RenameColumn(Id),
     DeleteColumn(Id),
     DeleteItem(Id),
-    SendBack(Id),
+    /// With what the user was told the item is waiting for.
+    SendBack(Id, Ask),
     /// Puts back the copy in `State::restoring`.
     Restore,
 }
@@ -2082,10 +2083,13 @@ impl Ctrl {
         if self.s.borrow().project.as_ref().is_none_or(|p| p.id != item.project_id) {
             self.select_project(item.project_id);
         }
-        self.s.borrow_mut().detail = Some(id);
+        let was = self.s.borrow_mut().detail.replace(id);
         let ui = self.ui();
         let app = ui.global::<App>();
-        app.set_comment_draft("".into());
+        // One being written on the item that is already open stays.
+        if was != Some(id) {
+            app.set_comment_draft("".into());
+        }
         // The arrow keys go on from here.
         app.set_cursor_id(id as i32);
         app.set_cursor_shown(false);
@@ -2338,7 +2342,7 @@ impl Ctrl {
                 (format!("Answer {key}"), "Your answer goes on it as a comment, and it stops waiting on you.", "Answer", "What should happen?", "Send answer")
             }
         };
-        self.ask(Prompt::SendBack(id), &title, message, Some((label, hint, &draft)), None, None, action, false);
+        self.ask(Prompt::SendBack(id, one.ask), &title, message, Some((label, hint, &draft)), None, None, action, false);
     }
 
     // ─── New item ──────────────────────────────────────────────────────────
@@ -2516,7 +2520,7 @@ impl Ctrl {
         app.set_prompt_label1(label.into());
         app.set_prompt_hint1(hint.into());
         app.set_prompt_text1(text.into());
-        app.set_prompt_long(matches!(prompt, Prompt::SendBack(_)));
+        app.set_prompt_long(matches!(prompt, Prompt::SendBack(..)));
         app.set_prompt_two(second.is_some());
         let (label, hint, text) = second.unwrap_or_default();
         app.set_prompt_label2(label.into());
@@ -2744,7 +2748,7 @@ impl Ctrl {
                 | Prompt::DeleteColumn(_)
                 | Prompt::DeleteItem(_)
                 | Prompt::DescribeProject(_)
-                | Prompt::SendBack(_)
+                | Prompt::SendBack(..)
                 | Prompt::Restore
                 | Prompt::None
         );
@@ -2809,8 +2813,8 @@ impl Ctrl {
                     self.store.delete_item(id, ME)?;
                     said = Some(format!("{key} deleted"));
                 }
-                Prompt::SendBack(id) => {
-                    let item = self.store.send_back(id, &first, ME)?;
+                Prompt::SendBack(id, ask) => {
+                    let item = self.store.send_back(id, ask, &first, ME)?;
                     if self.s.borrow().detail == Some(id) {
                         app.set_comment_draft("".into());
                     }

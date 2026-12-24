@@ -177,8 +177,6 @@ component Column inherits Rectangle {
     property <int> cursor: Keyboard.on-page && App.cursor-shown && App.cursor-column == column.id ? App.cursor-row : -1;
     // A key went to a card here.
     callback entered();
-    property <int> follow: App.cursor-follow;
-    changed follow => { if cursor >= 0 { root.entered(); } }
     // The cursor went to a card that isn't drawn, so nothing has shown it.
     Timer {
         interval: 30ms;
@@ -266,7 +264,10 @@ component Column inherits Rectangle {
                     card: card;
                     if i == root.cursor: Cursor {
                         border-radius: Theme.radius;
-                        here => { list.reveal(slot.top, slot.height - slot.gap); }
+                        here => {
+                            list.reveal(slot.top, slot.height - slot.gap);
+                            root.entered();
+                        }
                         menu => { App.card-menu(card.id, self.absolute-position.x + 24px, self.absolute-position.y + 30px); }
                     }
                 }

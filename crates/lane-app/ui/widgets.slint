@@ -411,6 +411,8 @@ export component Field inherits Rectangle {
                 accepted => { root.accepted(); }
                 key-pressed(e) => {
                     if e.text == Key.Escape { root.escaped(); return accept; }
+                    // Still held from opening this.
+                    if e.text == Key.Return && e.repeat { return accept; }
                     reject
                 }
             }

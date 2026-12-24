@@ -1087,11 +1087,18 @@ impl Store {
     }
 
     /// The user's answer when it isn't a plain yes, left as a comment. An item in review goes back to
-    /// being worked on; a decision stays where it is. Either way it stops waiting on them.
-    pub fn send_back(&self, id: Id, words: &str, actor: &str) -> Result<Item> {
+    /// being worked on; a decision stays where it is. Either way it stops waiting on them. `asked` is
+    /// what they were answering: the item may have come to wait for the other since.
+    pub fn send_back(&self, id: Id, asked: Ask, words: &str, actor: &str) -> Result<Item> {
         self.write(|| {
             let item = self.item(id)?;
             let (ask, remove_labels) = self.asked(&item)?;
+            if ask != asked {
+                return invalid(match ask {
+                    Ask::Review => format!("{} has gone to review since you began, so this wasn't sent", item.key),
+                    Ask::Decision => format!("{} has left review since you began, so this wasn't sent", item.key),
+                });
+            }
             let status_id = match ask {
                 Ask::Decision => None,
                 Ask::Review => {
@@ -1395,11 +1402,14 @@ mod tests {
         assert_eq!(s.undo_approval(&yes, "You").unwrap().labels, [waiting.id]);
 
         // Anything else needs words.
-        assert!(s.send_back(b.id, "  ", "You").is_err());
+        assert!(s.send_back(b.id, Ask::Decision, "  ", "You").is_err());
         assert_eq!(asks().len(), 1);
-        assert_eq!(s.send_back(b.id, "Use the blue one", "You").unwrap().status_id, b.status_id);
+        assert_eq!(s.send_back(b.id, Ask::Decision, "Use the blue one", "You").unwrap().status_id, b.status_id);
         s.move_item(a.id, cols[2].id, None, "Claude").unwrap();
-        let sent = s.send_back(a.id, "The button is cut off", "You").unwrap();
+        // It was answered as a question, but has gone to review.
+        assert!(s.send_back(a.id, Ask::Decision, "Yes, do", "You").is_err());
+        assert_eq!((s.item(a.id).unwrap().status_id, s.item(a.id).unwrap().comments), (cols[2].id, 0));
+        let sent = s.send_back(a.id, Ask::Review, "The button is cut off", "You").unwrap();
         assert_eq!((sent.status_id, sent.comments), (cols[1].id, 1));
         assert!(asks().is_empty());
     }

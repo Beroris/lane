@@ -151,6 +151,8 @@ export component Composer inherits Dialog {
                         App.composer-cancel();
                         return accept;
                     }
+                    // Still held from opening this.
+                    if e.text == Key.Return && e.repeat { return accept; }
                     if e.text == Key.DownArrow {
                         notes.focus();
                         return accept;
@@ -703,6 +705,8 @@ export component Palette inherits Dialog {
                         App.palette-close();
                         return accept;
                     }
+                    // Still held from opening this.
+                    if e.text == Key.Return && e.repeat { return accept; }
                     // There is nothing else here to go to.
                     if e.text == Key.Tab || e.text == Key.Backtab { return accept; }
                     if e.text == Key.DownArrow {
