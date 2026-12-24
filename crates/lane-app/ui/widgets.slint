@@ -71,6 +71,8 @@ export component Keyable inherits FocusScope {
     // What the keys do, for a control that adds some of its own.
     public function act(e: KeyEvent) -> EventResult {
         if (e.text == Key.Return || e.text == " ") && !e.modifiers.control && !e.modifiers.alt {
+            // Held down, it is still one press.
+            if e.repeat { return EventResult.accept; }
             Keyboard.last += 1;
             root.mark = Keyboard.last;
             Keyboard.pressed-on(root.layer, root.mark);

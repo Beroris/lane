@@ -36,6 +36,13 @@ pub struct Backup {
     pub items: i64,
 }
 
+impl Backup {
+    /// The file is still the copy that was listed: not removed, nor another one by the same name.
+    pub fn is_there(&self) -> bool {
+        made_at(&self.path) == Some(self.made_at)
+    }
+}
+
 fn failed(what: &str, e: impl std::fmt::Display) -> Error {
     Error::Invalid(format!("{what}: {e}"))
 }
@@ -51,6 +58,10 @@ fn parse_name(path: &Path) -> Option<(String, bool)> {
 
 fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn made_at(path: &Path) -> Option<i64> {
+    Some(modified(path)?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
 }
 
 /// The copies in a folder, newest first by name.
@@ -146,7 +157,7 @@ impl Store {
             .filter_map(|(path, _, before_restore)| {
                 let conn = open_copy(&path).ok()?;
                 let count = |table: &str| conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).ok();
-                let made_at = modified(&path)?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+                let made_at = made_at(&path)?;
                 let (projects, items) = (count("projects")?, count("items")?);
                 Some(Backup { path, made_at, before_restore, projects, items })
             })
@@ -275,6 +286,22 @@ mod tests {
         fs::write(dir.0.join("backups/lane-2025-01-01.db"), "not a board").unwrap();
         assert!(app.restore(&dir.0.join("backups/lane-2025-01-01.db")).is_err());
         assert_eq!(titles(&app), ["Kept", "Added since"]);
+    }
+
+    #[test]
+    fn a_copy_is_known_from_another_by_its_name() {
+        let dir = Folder::new("known");
+        let s = Store::open(&dir.0.join("lane.db")).unwrap();
+        s.create_project("Web", None, None).unwrap();
+        s.back_up_daily().unwrap();
+        let copy = s.backups().remove(0);
+        assert!(copy.is_there());
+        // Removed, and the day's copy made again.
+        fs::remove_file(&copy.path).unwrap();
+        assert!(!copy.is_there());
+        fs::write(&copy.path, "").unwrap();
+        fs::File::options().write(true).open(&copy.path).unwrap().set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
+        assert!(!copy.is_there());
     }
 
     #[test]

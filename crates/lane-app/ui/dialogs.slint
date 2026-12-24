@@ -585,7 +585,8 @@ export component CalendarPopup inherits Rectangle {
             if e.text == Key.PageUp { App.cal-move(0, -1); }
             if e.text == Key.PageDown { App.cal-move(0, 1); }
             // Until a key has shown which day that is, there is nothing to pick.
-            if (e.text == Key.Return || e.text == " ") && App.cal-keyed { App.cal-pick(App.cal-current); }
+            // Nor is a key still held from opening the calendar a pick.
+            if (e.text == Key.Return || e.text == " ") && !e.repeat && App.cal-keyed { App.cal-pick(App.cal-current); }
             if (e.text == Key.Delete || e.text == Key.Backspace) && App.cal-has-date { App.cal-pick(""); }
             accept
         }

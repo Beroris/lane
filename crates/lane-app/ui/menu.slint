@@ -239,6 +239,8 @@ export component MenuHost inherits Rectangle {
             if e.text == Key.Home { root.cur = Menus.next-item(-1, 1); return accept; }
             if e.text == Key.End { root.cur = Menus.next-item(Menus.items.length, -1); return accept; }
             if e.text == Key.Return || e.text == " " {
+                // Still held from opening the menu.
+                if e.repeat { return accept; }
                 Keyboard.picking = true;
                 root.pick(root.cur);
                 Keyboard.picking = false;

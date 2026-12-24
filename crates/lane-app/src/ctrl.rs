@@ -72,8 +72,8 @@ enum Prompt {
     DeleteColumn(Id),
     DeleteItem(Id),
     SendBack(Id),
-    /// Puts back the copy at this place in the list.
-    Restore(usize),
+    /// Puts back the copy in `State::restoring`.
+    Restore,
 }
 
 /// A row of the palette, and what running it does.
@@ -127,6 +127,8 @@ struct State {
     approval: Option<Approval>,
     /// The copies of the board listed in Settings.
     backups: Vec<Backup>,
+    /// The copy the question on screen is about. The list can change under it.
+    restoring: Option<Backup>,
     /// The day today's copy was last seen to.
     backed_up: String,
     /// Its archived ones, loaded while the archive is showing.
@@ -484,6 +486,7 @@ pub fn run(platform: Platform) -> Result<(), Box<dyn std::error::Error>> {
         inbox: Vec::new(),
         approval: None,
         backups: Vec::new(),
+        restoring: None,
         backed_up: String::new(),
         archived: Vec::new(),
         f_labels: BTreeSet::new(),
@@ -2742,7 +2745,7 @@ impl Ctrl {
                 | Prompt::DeleteItem(_)
                 | Prompt::DescribeProject(_)
                 | Prompt::SendBack(_)
-                | Prompt::Restore(_)
+                | Prompt::Restore
                 | Prompt::None
         );
         if needs_name && first.is_empty() {
@@ -2814,8 +2817,12 @@ impl Ctrl {
                     self.answered(id);
                     said = Some(format!("{} answered, with your comment on it", item.key));
                 }
-                Prompt::Restore(at) => {
-                    let Some(copy) = self.s.borrow().backups.get(at).cloned() else { return Ok(()) };
+                Prompt::Restore => {
+                    let Some(copy) = self.s.borrow().restoring.clone() else { return Ok(()) };
+                    if !copy.is_there() {
+                        self.show_backups();
+                        return Err(lane_core::Error::Invalid("that copy is gone, so nothing was restored".into()));
+                    }
                     self.flush_detail();
                     self.store.restore(&copy.path)?;
                     // Whatever was open may not be there now, or may be something else.
@@ -3003,8 +3010,9 @@ impl Ctrl {
 
     fn ask_restore(&self, at: usize) {
         let Some(copy) = self.s.borrow().backups.get(at).cloned() else { return };
+        self.s.borrow_mut().restoring = Some(copy.clone());
         self.ask(
-            Prompt::Restore(at),
+            Prompt::Restore,
             "Restore this backup?",
             &format!(
                 "Every project goes back to how it was then ({}): {}. What's on the board now is backed up first, so you can return to it.",
