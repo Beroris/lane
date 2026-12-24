@@ -128,7 +128,7 @@ other tools.
 | `--read-only` | `list_projects`, `list_items`, `get_item` and `search_items` |
 | `--read-and-add` | The same, and `create_item` and `create_items` |
 
-Both options need a version newer than 1.1.0. Lane 1.1.0 ignores them and gives the agent full access.
+Both options need Lane 1.2.0 or later. Lane 1.1.0 ignores them and gives the agent full access.
 
 ## The inbox
 

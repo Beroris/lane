@@ -2338,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "lane-app"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "i-slint-core",
  "lane-core",
@@ -2348,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "lane-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -2359,7 +2359,7 @@ dependencies = [
 
 [[package]]
 name = "lane-linux"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "i-slint-common",
  "i-slint-core",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "lane-mcp"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "lane-core",
  "serde_json",
@@ -2381,7 +2381,7 @@ dependencies = [
 
 [[package]]
 name = "lane-windows"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "embed-resource",
  "lane-app",
