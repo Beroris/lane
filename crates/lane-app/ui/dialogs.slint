@@ -27,8 +27,9 @@ component Dialog inherits Rectangle {
         property <length> slide: root.ready ? 0px : 6px;
         width: min(root.panel-width, root.width - 32px);
         height: min(lay.preferred-height, root.height - 32px);
-        x: (root.width - self.width) / 2;
-        y: max(16px, (root.height - self.height) * root.rise) + self.slide;
+        // On whole pixels: between two, typing wiped part of the line under a field.
+        x: round((root.width - self.width) / 2 / 1phx) * 1phx;
+        y: round(max(16px, (root.height - self.height) * root.rise) / 1phx) * 1phx + self.slide;
         opacity: root.ready ? 1 : 0;
         border-radius: 12px;
         background: Theme.panel;
@@ -90,7 +91,7 @@ export component Composer inherits Dialog {
     changed choosing => {
         if !choosing {
             title.focus();
-            Keyboard.give-back();
+            Keyboard.give-back-to-form();
         }
     }
     panel-width: 620px;
@@ -288,6 +289,7 @@ export component Composer inherits Dialog {
             }
             Keyable {
                 layer: 1;
+                outset: 4px;
                 pressed => { App.composer-more = !App.composer-more; }
             }
         }
@@ -319,6 +321,7 @@ export component PromptDialog inherits Dialog {
     keys := FocusScope {
         width: 0px;
         height: 0px;
+        focus-on-tab-navigation: false;
         key-pressed(e) => {
             if e.text == Key.Escape {
                 App.prompt-cancel();
@@ -581,14 +584,15 @@ export component CalendarPopup inherits Rectangle {
             if e.text == Key.DownArrow { App.cal-move(7, 0); }
             if e.text == Key.PageUp { App.cal-move(0, -1); }
             if e.text == Key.PageDown { App.cal-move(0, 1); }
-            if e.text == Key.Return || e.text == " " { App.cal-pick(App.cal-current); }
+            // Until a key has shown which day that is, there is nothing to pick.
+            if (e.text == Key.Return || e.text == " ") && App.cal-keyed { App.cal-pick(App.cal-current); }
             if (e.text == Key.Delete || e.text == Key.Backspace) && App.cal-has-date { App.cal-pick(""); }
             accept
         }
     }
     init => {
         fs.focus();
-        if Keyboard.opener != 0 { App.cal-keyed = true; }
+        if Keyboard.keyed { App.cal-keyed = true; }
     }
 }
 

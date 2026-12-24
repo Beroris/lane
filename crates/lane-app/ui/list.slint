@@ -102,6 +102,9 @@ export component ListPage inherits Rectangle {
     property <int> cursor: Keyboard.on-page && App.cursor-shown ? App.cursor-row : -1;
     property <int> seen: -1;
     changed cursor => { seen = -1; }
+    // Its menu was asked for, perhaps after it was scrolled out of view.
+    property <int> asked: App.cursor-menu;
+    changed asked => { seen = -1; }
     // The cursor went to a line that isn't drawn, so nothing has shown it.
     Timer {
         interval: 30ms;

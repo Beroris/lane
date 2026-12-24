@@ -182,6 +182,12 @@ component Column inherits Rectangle {
         seen = -1;
         if cursor >= 0 { root.entered(); }
     }
+    // Its menu was asked for, perhaps after it was scrolled out of view.
+    property <int> asked: App.cursor-menu;
+    changed asked => {
+        seen = -1;
+        if cursor >= 0 { root.entered(); }
+    }
     // The cursor went to a card that isn't drawn, so nothing has shown it.
     Timer {
         interval: 30ms;

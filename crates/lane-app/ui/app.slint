@@ -131,6 +131,7 @@ export component MainWindow inherits Window {
     function cursor-menu() {
         if App.cursor-shown && App.cursor-id >= 0 {
             Keyboard.by-key = true;
+            Keyboard.menu-wanted = true;
             App.cursor-menu += 1;
         }
     }
@@ -139,9 +140,32 @@ export component MainWindow inherits Window {
         return text == Key.UpArrow ? "up" : text == Key.DownArrow ? "down" : text == Key.LeftArrow ? "left" : text == Key.RightArrow ? "right" : "";
     }
 
+    // Closes the dialog on top, for a control on it that has no use for Esc itself.
+    function close-dialog() {
+        if App.palette-open {
+            App.palette-close();
+        } else if App.cal-open {
+            App.cal-close();
+        } else if App.prompt-open {
+            App.prompt-cancel();
+        } else if App.composer-open {
+            App.composer-cancel();
+        }
+    }
+
     keys := FocusScope {
+        // Tab stays inside a dialog.
+        focus-on-tab-navigation: !root.overlay;
         changed has-focus => { Keyboard.on-page = self.has-focus; }
         key-pressed(e) => {
+            // Dialogs are drawn inside this, so the keys they don't use come here. None are for the page.
+            if root.overlay {
+                if e.text == Key.Escape {
+                    root.close-dialog();
+                    return accept;
+                }
+                return reject;
+            }
             // The page has the keyboard, not something on it.
             if self.has-focus && !e.modifiers.alt && !e.modifiers.meta {
                 if e.modifiers.control && e.modifiers.shift && root.way(e.text) != "" {

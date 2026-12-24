@@ -246,7 +246,7 @@ export component MenuHost inherits Rectangle {
     init => {
         fs.focus();
         // Opened from the keyboard, it starts on its first item.
-        if Keyboard.opener != 0 || (App.cursor-shown && Keyboard.by-key) { root.cur = Menus.next-item(-1, 1); }
+        if Keyboard.keyed || (App.cursor-shown && Keyboard.by-key) { root.cur = Menus.next-item(-1, 1); }
         Keyboard.by-key = false;
     }
 }

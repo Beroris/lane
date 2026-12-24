@@ -281,6 +281,8 @@ export global App {
     callback cursor-carry(string);
     // Raised to open the menu of the item the cursor is on.
     in-out property <int> cursor-menu;
+    // What the page lists changed without its items being read again.
+    callback cursor-settle();
     callback clear-filters();
     callback open-item(int);
     callback card-menu(int, length, length);
@@ -421,16 +423,36 @@ export global Keyboard {
     in-out property <int> to-page;
     // Raised to take it into the open item's panel.
     in-out property <int> to-panel;
-    // The control that opened what is on top now, so it can have the keyboard back afterwards. 0 for none.
+    // The controls that opened what is on top now, so they can have the keyboard back afterwards:
+    // one on the page, and one on the new-item form. 0 for none.
     in-out property <int> opener;
+    in-out property <int> form-opener;
+    // The keyboard is what opened it.
+    out property <bool> keyed: layer == 0 ? opener != 0 : form-opener != 0;
     in-out property <int> restore;
     in-out property <int> last;
     // The menu being opened was asked for with a key on the page.
     in-out property <bool> by-key;
+    // That menu waits for its item to be scrolled into view.
+    in-out property <bool> menu-wanted;
 
+    public function pressed-on(layer: int, mark: int) {
+        if layer == 0 { opener = mark; }
+        if layer == 1 { form-opener = mark; }
+    }
+    // The press opened nothing, so there is nothing to come back from.
+    public function press-done(layer: int) {
+        if layer == 0 && !covered { opener = 0; }
+        if layer == 1 && !(App.prompt-open || App.palette-open || App.cal-open || App.menu-open) { form-opener = 0; }
+    }
     public function give-back() {
         restore = opener;
         opener = 0;
+        form-opener = 0;
+    }
+    public function give-back-to-form() {
+        restore = form-opener;
+        form-opener = 0;
     }
 }
 

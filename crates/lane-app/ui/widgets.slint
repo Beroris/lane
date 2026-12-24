@@ -51,6 +51,8 @@ export component Keyable inherits FocusScope {
     // What it is part of, as in `Keyboard.layer`. Behind an open dialog it can't be reached.
     in property <int> layer: 0;
     in property <length> corner: Theme.radius-small;
+    // How far outside the control the ring goes: on one filled with the accent it wouldn't be seen.
+    in property <length> outset: 0px;
     callback pressed();
     property <bool> keyed;
     property <int> mark;
@@ -71,15 +73,21 @@ export component Keyable inherits FocusScope {
         if (e.text == Key.Return || e.text == " ") && !e.modifiers.control && !e.modifiers.alt {
             Keyboard.last += 1;
             root.mark = Keyboard.last;
-            Keyboard.opener = root.mark;
+            Keyboard.pressed-on(root.layer, root.mark);
             root.pressed();
-            if !Keyboard.covered { Keyboard.opener = 0; }
+            Keyboard.press-done(root.layer);
             return EventResult.accept;
         }
         return EventResult.reject;
     }
     key-pressed(e) => { root.act(e) }
-    if root.has-focus && root.keyed: FocusRing { border-radius: root.corner; }
+    if root.has-focus && root.keyed: FocusRing {
+        x: -root.outset;
+        y: -root.outset;
+        width: root.width + 2 * root.outset;
+        height: root.height + 2 * root.outset;
+        border-radius: root.corner + root.outset;
+    }
 }
 
 // What a column means: 0 backlog (dashed ring), 1 to do (ring), 2 in progress (half), 3 in
@@ -210,7 +218,6 @@ export component Button inherits Rectangle {
     in property <int> layer: 0;
     callback clicked;
     out property <bool> hovered: ta.has-hover;
-    out property <bool> focused: keyable.has-focus;
     forward-focus: keyable;
     height: 30px;
     min-width: lay.preferred-width;
@@ -261,6 +268,7 @@ export component Button inherits Rectangle {
     keyable := Keyable {
         layer: root.layer;
         enabled: root.enabled;
+        outset: root.kind == 1 || root.kind == 2 ? 4px : 0px;
         pressed => { root.clicked(); }
     }
 }
@@ -631,7 +639,7 @@ export component Cursor inherits FocusRing {
     callback here();
     callback menu();
     property <int> asked: App.cursor-menu;
-    changed asked => { root.menu(); }
+    changed asked => { settled = false; }
     property <bool> settled;
     // Its place is known only once it has been laid out.
     Timer {
@@ -640,6 +648,10 @@ export component Cursor inherits FocusRing {
         triggered => {
             root.settled = true;
             root.here();
+            if Keyboard.menu-wanted {
+                Keyboard.menu-wanted = false;
+                root.menu();
+            }
         }
     }
 }

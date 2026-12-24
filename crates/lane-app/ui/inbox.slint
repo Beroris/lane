@@ -1,6 +1,6 @@
 import { Theme, Icons } from "theme.slint";
 import { App, Keyboard, InboxRow } from "state.slint";
-import { Icon, Button, StatusIcon, PriorityIcon, ProjectTile, Segmented, ScrollView, Cursor, EmptyState } from "widgets.slint";
+import { Icon, Button, StatusIcon, PriorityIcon, ProjectTile, Segmented, ScrollView, Cursor, EmptyState, Keyable } from "widgets.slint";
 import { PageHeader } from "header.slint";
 
 // An item waiting on the user. Its buttons take the place of its dates under the pointer; a click
@@ -8,7 +8,7 @@ import { PageHeader } from "header.slint";
 component Entry inherits Rectangle {
     in property <InboxRow> entry;
     property <bool> marked: Keyboard.on-page && App.cursor-shown && App.cursor-id == entry.id;
-    property <bool> over: ta.has-hover || back.hovered || yes.hovered || marked || back.focused || yes.focused;
+    property <bool> over: ta.has-hover || back.hovered || yes.hovered || marked || back-key.has-focus || yes-key.has-focus;
     callback shown(length);
     height: 52px;
     border-radius: Theme.radius-small;
@@ -89,6 +89,7 @@ component Entry inherits Rectangle {
             x: 0;
             y: 0;
             width: self.min-width;
+            layer: -1;
             text: root.entry.review ? "Send back" : "Answer";
             kind: 3;
             clicked => { App.send-back(root.entry.id); }
@@ -97,10 +98,26 @@ component Entry inherits Rectangle {
             x: parent.width - self.width;
             y: 0;
             width: self.min-width;
+            layer: -1;
             text: "Approve";
             icon: Icons.check;
             clicked => { App.approve(root.entry.id); }
         }
+    }
+    // Apart from the buttons, which can't be reached with Tab while they are hidden.
+    back-key := Keyable {
+        x: answers.x + back.x;
+        y: answers.y + back.y;
+        width: back.width;
+        height: back.height;
+        pressed => { App.send-back(root.entry.id); }
+    }
+    yes-key := Keyable {
+        x: answers.x + yes.x;
+        y: answers.y + yes.y;
+        width: yes.width;
+        height: yes.height;
+        pressed => { App.approve(root.entry.id); }
     }
     if root.marked: Cursor {
         here => { root.shown(root.absolute-position.y); }
@@ -156,6 +173,7 @@ export component InboxPage inherits Rectangle {
     // With only one of the two kinds there is nothing to choose between.
     property <bool> both: App.inbox-decisions.length > 0 && App.inbox-reviews.length > 0;
     property <int> view: both ? App.inbox-view : 0;
+    changed view => { App.cursor-settle(); }
     VerticalLayout {
         PageHeader {
             title: "Inbox";

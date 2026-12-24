@@ -214,49 +214,103 @@ struct Ctrl {
     notice_timer: Timer,
 }
 
+/// Gives the page the keyboard when what had it is gone, such as a label an agent deleted.
+fn keep_keyboard(ui: &MainWindow) {
+    let keyboard = ui.global::<Keyboard>();
+    if !keyboard.get_covered() && crate::repaint::keyboard_lost(ui.window()) {
+        keyboard.set_to_page(keyboard.get_to_page() + 1);
+    }
+}
+
 fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(rows))
 }
 
 /// Gives the interface new rows, touching only those that differ from the ones it has. A row that is
-/// drawn again from nothing loses the pointer and the keyboard. For rows that hold no list of their own: two such lists never
-/// compare as equal.
-fn publish<T: Clone + PartialEq + 'static>(shown: ModelRc<T>, rows: Vec<T>, set: impl FnOnce(ModelRc<T>)) {
+/// drawn again from nothing loses the pointer and the keyboard. `same` is as in [`steps`]. For rows
+/// that hold no list of their own: two such lists never compare as equal.
+fn publish<T: Clone + PartialEq + 'static>(shown: ModelRc<T>, rows: Vec<T>, same: impl Fn(&T, &T) -> bool, set: impl FnOnce(ModelRc<T>)) {
     let was: Vec<T> = shown.iter().collect();
     match shown.as_any().downcast_ref::<VecModel<T>>() {
-        Some(shown) => revise(shown, &was, &rows, T::clone),
+        Some(shown) => revise(shown, &was, &rows, same, T::clone),
         None if was != rows => set(model(rows)),
         None => {}
     }
 }
 
-/// Changes a list's rows into others, touching as few as it can: the rows that stay the same at its
-/// start and end are left alone, and so keep what is drawn from them and the scroll position.
-/// `was` is what `shown` was last given.
-fn revise<K: PartialEq, T: Clone + 'static>(shown: &VecModel<T>, was: &[K], now: &[K], row: impl Fn(&K) -> T) {
-    if shown.row_count() != was.len() {
-        shown.set_vec(now.iter().map(row).collect::<Vec<_>>());
-        return;
-    }
-    let start = was.iter().zip(now).take_while(|(a, b)| a == b).count();
-    let end = was[start..].iter().rev().zip(now[start..].iter().rev()).take_while(|(a, b)| a == b).count();
-    let (gone, new) = (&was[start..was.len() - end], &now[start..now.len() - end]);
-    // Rows added or taken away one by one each tell the interface; past a few, all at once is less.
-    if gone.len().abs_diff(new.len()) > 32 {
-        shown.set_vec(now.iter().map(row).collect::<Vec<_>>());
-        return;
-    }
-    let both = gone.len().min(new.len());
-    for i in 0..both {
-        if gone[i] != new[i] {
-            shown.set_row_data(start + i, row(&new[i]));
+/// One step along a list on its way to becoming another. The numbers are places in the new rows.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Keep,
+    Change(usize),
+    Add(usize),
+    Remove,
+}
+
+/// How to get from `was` to `now`, or `None` when so much moved that starting over is less work.
+/// `same` says whether two rows stand for one thing. A row is only ever changed into the same thing
+/// as before: a button being pressed on it, or one the keyboard is on, then still means what it did.
+fn steps<K: PartialEq>(was: &[K], now: &[K], same: impl Fn(&K, &K) -> bool) -> Option<Vec<Step>> {
+    let mut steps = Vec::with_capacity(now.len());
+    let (mut at, mut moved) = (0, 0);
+    for (i, new) in now.iter().enumerate() {
+        while let Some(old) = was.get(at).filter(|old| !same(old, new)) {
+            // It is wanted further down, unless it is the one that moved: then the next row fits here.
+            let skipped = was.get(at + 1).is_some_and(|next| same(next, new));
+            if !skipped && now[i..].iter().any(|n| same(old, n)) {
+                break;
+            }
+            steps.push(Step::Remove);
+            at += 1;
+            moved += 1;
+        }
+        match was.get(at) {
+            Some(old) if same(old, new) => {
+                steps.push(if old == new { Step::Keep } else { Step::Change(i) });
+                at += 1;
+            }
+            _ => {
+                steps.push(Step::Add(i));
+                moved += 1;
+            }
+        }
+        if moved > 32 {
+            return None;
         }
     }
-    for item in new[both..].iter().rev() {
-        shown.insert(start + both, row(item));
-    }
-    for _ in both..gone.len() {
-        shown.remove(start + both);
+    let left = was.len() - at;
+    steps.extend((0..left).map(|_| Step::Remove));
+    (moved + left <= 32).then_some(steps)
+}
+
+/// Changes a list's rows into others, touching as few as it can: the rows that stay the same are
+/// left alone, and so keep what is drawn from them and the scroll position.
+/// `was` is what `shown` was last given.
+fn revise<K: PartialEq, T: Clone + 'static>(shown: &VecModel<T>, was: &[K], now: &[K], same: impl Fn(&K, &K) -> bool, row: impl Fn(&K) -> T) {
+    let start = was.iter().zip(now).take_while(|(a, b)| a == b).count();
+    let end = was[start..].iter().rev().zip(now[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let new = &now[start..now.len() - end];
+    let steps = if shown.row_count() == was.len() { steps(&was[start..was.len() - end], new, same) } else { None };
+    let Some(steps) = steps else {
+        shown.set_vec(now.iter().map(row).collect::<Vec<_>>());
+        return;
+    };
+    let mut at = start;
+    for step in steps {
+        match step {
+            Step::Keep => at += 1,
+            Step::Change(i) => {
+                shown.set_row_data(at, row(&new[i]));
+                at += 1;
+            }
+            Step::Add(i) => {
+                shown.insert(at, row(&new[i]));
+                at += 1;
+            }
+            Step::Remove => {
+                shown.remove(at);
+            }
+        }
     }
 }
 
@@ -623,6 +677,9 @@ impl Ctrl {
         bind!(self, app.on_cursor_move, |c, way| {
             c.move_cursor(&way);
         });
+        bind!(self, app.on_cursor_settle, |c| {
+            c.settle_cursor(&c.ui().global::<App>());
+        });
         bind!(self, app.on_cursor_open, |c| {
             c.open_at_cursor();
         });
@@ -890,19 +947,11 @@ impl Ctrl {
         self.window_ready();
         self.apply_theme();
         self.back_up();
-        self.keep_keyboard(&ui);
+        keep_keyboard(&ui);
         // On a screen with another scale the pictures are drawn again at its size.
         if self.tile_scale.get() != ui.window().scale_factor() {
             self.load_icons(&ui);
             self.push_projects(&ui, &self.s.borrow());
-        }
-    }
-
-    /// Gives the page the keyboard when what had it is gone, such as a label an agent deleted.
-    fn keep_keyboard(&self, ui: &MainWindow) {
-        let keyboard = ui.global::<Keyboard>();
-        if !keyboard.get_covered() && crate::repaint::keyboard_lost(ui.window()) {
-            keyboard.set_to_page(keyboard.get_to_page() + 1);
         }
     }
 
@@ -987,6 +1036,8 @@ impl Ctrl {
         if ui.global::<App>().get_composer_open() {
             self.show_draft();
         }
+        // Once what is gone has left the screen.
+        Timer::single_shot(Duration::from_millis(40), move || keep_keyboard(&ui));
     }
 
     /// A project's tile for the theme and screen in use.
@@ -1035,7 +1086,7 @@ impl Ctrl {
                 }
             })
             .collect();
-        publish(app.get_projects(), rows, |m| app.set_projects(m));
+        publish(app.get_projects(), rows, |a, b| a.id == b.id, |m| app.set_projects(m));
         let tile = s.project.as_ref().map(|p| self.tile(dark, p));
         app.set_project_has_picture(tile.as_ref().is_some_and(|t| t.has_picture));
         app.set_project_letters(tile.as_ref().map(|t| t.letters.clone()).unwrap_or_default());
@@ -1074,8 +1125,8 @@ impl Ctrl {
                 })
                 .collect()
         };
-        publish(app.get_inbox_decisions(), rows(Ask::Decision), |m| app.set_inbox_decisions(m));
-        publish(app.get_inbox_reviews(), rows(Ask::Review), |m| app.set_inbox_reviews(m));
+        publish(app.get_inbox_decisions(), rows(Ask::Decision), |a, b| a.id == b.id, |m| app.set_inbox_decisions(m));
+        publish(app.get_inbox_reviews(), rows(Ask::Review), |a, b| a.id == b.id, |m| app.set_inbox_reviews(m));
         app.set_inbox_count(s.inbox.len() as i32);
         self.settle_cursor(&app);
     }
@@ -1110,7 +1161,7 @@ impl Ctrl {
                 active: s.f_module == Some(m.id),
             })
             .collect();
-        publish(app.get_modules(), modules, |m| app.set_modules(m));
+        publish(app.get_modules(), modules, |a, b| a.id == b.id, |m| app.set_modules(m));
         let labels: Vec<SideEntry> = s
             .labels
             .iter()
@@ -1122,7 +1173,7 @@ impl Ctrl {
                 active: s.f_labels.contains(&l.id),
             })
             .collect();
-        publish(app.get_labels(), labels, |m| app.set_labels(m));
+        publish(app.get_labels(), labels, |a, b| a.id == b.id, |m| app.set_labels(m));
     }
 
     /// A card, and the labels it shows. They are joined when the card is given to the interface.
@@ -1182,7 +1233,7 @@ impl Ctrl {
         let mut drawn = self.board.borrow_mut();
         if columns.iter().map(|c| c.id).eq(drawn.iter().map(|(c, _)| c.id)) {
             for (i, (column, (was, cards))) in columns.into_iter().zip(drawn.iter_mut()).enumerate() {
-                revise(cards, &was.cards, &column.cards, card_data);
+                revise(cards, &was.cards, &column.cards, |a, b| a.0.id == b.0.id, card_data);
                 if (&was.name, was.kind, was.count()) != (&column.name, column.kind, column.count()) {
                     self.columns.set_row_data(i, column.data(cards));
                 }
@@ -1261,7 +1312,7 @@ impl Ctrl {
             })
             .collect();
         let mut was = self.lines.borrow_mut();
-        revise(&self.list, &was, &lines, Line::data);
+        revise(&self.list, &was, &lines, |a, b| (a.heading, a.column, a.card.0.id) == (b.heading, b.column, b.card.0.id), Line::data);
         *was = lines;
     }
 
@@ -1297,7 +1348,7 @@ impl Ctrl {
             tile("Overdue", overdue, if overdue > 0 { 2 } else { 0 }),
             tile("Done", done, 0),
         ];
-        publish(app.get_stats(), stats, |m| app.set_stats(m));
+        publish(app.get_stats(), stats, |_, _| true, |m| app.set_stats(m));
 
         let total = s.items.len().max(1) as f32;
         let segments: Vec<Segment> = s
@@ -1307,7 +1358,7 @@ impl Ctrl {
             .filter(|(_, n)| *n > 0)
             .map(|(st, n)| Segment { name: st.name.as_str().into(), kind: st.kind.as_i64() as i32, count: n as i32, share: n as f32 / total })
             .collect();
-        publish(app.get_segments(), segments, |m| app.set_segments(m));
+        publish(app.get_segments(), segments, |_, _| true, |m| app.set_segments(m));
 
         let progress: Vec<ModuleProgress> = s
             .modules
@@ -1320,7 +1371,7 @@ impl Ctrl {
             })
             .filter(|m| m.total > 0)
             .collect();
-        publish(app.get_module_progress(), progress, |m| app.set_module_progress(m));
+        publish(app.get_module_progress(), progress, |_, _| true, |m| app.set_module_progress(m));
 
         let now = lane_core_now();
         let activity = s.project.as_ref().and_then(|p| self.store.activity(p.id, 12).ok()).unwrap_or_default();
@@ -1336,7 +1387,7 @@ impl Ctrl {
                 row
             })
             .collect();
-        publish(app.get_activity(), rows, |m| app.set_activity(m));
+        publish(app.get_activity(), rows, |_, _| true, |m| app.set_activity(m));
     }
 
     // ─── Shell actions ─────────────────────────────────────────────────────
@@ -2135,11 +2186,11 @@ impl Ctrl {
                 when: dates::ago(c.created_at, now).into(),
             })
             .collect();
-        publish(app.get_detail_comments(), comments, |m| app.set_detail_comments(m));
+        publish(app.get_detail_comments(), comments, |_, _| true, |m| app.set_detail_comments(m));
         let mut history = self.store.item_activity(item.id).unwrap_or_default();
         history.reverse();
         let history: Vec<ActivityRow> = history.iter().map(|a| Self::activity_row(a, now)).collect();
-        publish(app.get_detail_history(), history, |m| app.set_detail_history(m));
+        publish(app.get_detail_history(), history, |_, _| true, |m| app.set_detail_history(m));
         app.set_open_id(item.id as i32);
         app.set_detail_open(true);
     }
@@ -2377,13 +2428,12 @@ impl Ctrl {
         ));
     }
 
+    /// Shows another month. The day the arrow keys are on goes with it.
     fn cal_shift(&self, step: i32) {
-        {
-            let mut s = self.s.borrow_mut();
-            let (year, month) = s.cal_month;
-            s.cal_month = dates::shift_month(year, month, step);
-        }
-        self.show_calendar();
+        let ui = self.ui();
+        let keyed = ui.global::<App>().get_cal_keyed();
+        self.cal_move(0, step);
+        ui.global::<App>().set_cal_keyed(keyed);
     }
 
     /// Moves the day the arrow keys are on. The month shown follows it.
@@ -2927,7 +2977,7 @@ impl Ctrl {
                 note: format!("{}{}", what_it_holds(b), if b.before_restore { ", before a restore" } else { "" }).into(),
             })
             .collect();
-        publish(app.get_backups(), rows, |m| app.set_backups(m));
+        publish(app.get_backups(), rows, |_, _| true, |m| app.set_backups(m));
         self.s.borrow_mut().backups = all;
     }
 
@@ -3002,14 +3052,14 @@ mod tests {
         for was in lists {
             for now in lists {
                 let shown = VecModel::from(was.to_vec());
-                revise(&shown, was, now, |n| *n);
+                revise(&shown, was, now, |a, b| a == b, |n| *n);
                 assert_eq!(shown.iter().collect::<Vec<_>>(), now, "{was:?} to {now:?}");
             }
         }
         // And over a long list, where it is replaced whole.
         let (short, long) = (vec![0; 3], (0..100).collect::<Vec<i32>>());
         let shown = VecModel::from(short.clone());
-        revise(&shown, &short, &long, |n| *n);
+        revise(&shown, &short, &long, |a, b| a == b, |n| *n);
         assert_eq!(shown.iter().collect::<Vec<_>>(), long);
     }
 
@@ -3021,24 +3071,44 @@ mod tests {
         now.insert(30, 98);
         let shown = VecModel::from(was.clone());
         let made = Cell::new(0);
-        revise(&shown, &was, &now, |n| {
-            made.set(made.get() + 1);
-            *n
-        });
+        revise(
+            &shown,
+            &was,
+            &now,
+            |a, b| a == b,
+            |n| {
+                made.set(made.get() + 1);
+                *n
+            },
+        );
         assert_eq!(shown.iter().collect::<Vec<_>>(), now);
         assert!(made.get() <= 12, "{} rows were made again", made.get());
+    }
+
+    #[test]
+    fn a_row_is_never_changed_into_another_thing() {
+        use Step::*;
+        let plan = |was: &[(i32, &str)], now: &[(i32, &str)]| steps(was, now, |a, b| a.0 == b.0).unwrap();
+        // One comes in above another whose text changed at the same time.
+        assert_eq!(plan(&[(1, "now")], &[(2, "now"), (1, "1 min ago")]), [Add(0), Change(1)]);
+        assert_eq!(plan(&[(1, "a")], &[(2, "a")]), [Remove, Add(0)]);
+        // One row moving leaves the rest where they are, whichever way it goes.
+        assert_eq!(plan(&[(1, ""), (2, ""), (3, "")], &[(2, ""), (3, ""), (1, "")]), [Remove, Keep, Keep, Add(2)]);
+        assert_eq!(plan(&[(1, ""), (2, ""), (3, "")], &[(3, ""), (1, ""), (2, "")]), [Add(0), Keep, Keep, Remove]);
+        let (was, now): (Vec<_>, Vec<_>) = ((0..40).map(|n| (n, "")).collect(), (50..90).map(|n| (n, "")).collect());
+        assert_eq!(steps(&was, &now, |a, b| a.0 == b.0), None);
     }
 
     #[test]
     fn a_shown_list_is_changed_in_place() {
         let shown = model(vec![chip("Bug"), chip("Idea")]);
         for rows in [vec![chip("Bug"), chip("Design")], vec![chip("Design")], vec![], vec![chip("Bug")]] {
-            publish(shown.clone(), rows.clone(), |_| panic!("the list itself was replaced"));
+            publish(shown.clone(), rows.clone(), |a, b| a == b, |_| panic!("the list itself was replaced"));
             assert_eq!(shown.iter().collect::<Vec<_>>(), rows);
         }
         // Before the first rows there is nothing to change.
         let mut first = false;
-        publish(ModelRc::default(), vec![chip("Bug")], |_| first = true);
+        publish(ModelRc::default(), vec![chip("Bug")], |a, b| a == b, |_| first = true);
         assert!(first);
     }
 }
