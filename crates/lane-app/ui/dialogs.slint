@@ -328,7 +328,8 @@ export component PromptDialog inherits Dialog {
                 return accept;
             }
             if e.text == Key.Return {
-                App.prompt-submit();
+                // The press that asked the question, still held, isn't the answer to it.
+                if !e.repeat { App.prompt-submit(); }
                 return accept;
             }
             reject
