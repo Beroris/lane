@@ -638,6 +638,9 @@ export component Cursor inherits FocusRing {
     // The row is there to be seen.
     callback here();
     callback menu();
+    // Its place in the list. Rows coming or going above it move it without drawing it afresh.
+    in property <int> place;
+    changed place => { settled = false; }
     property <int> asked: App.cursor-menu;
     changed asked => { settled = false; }
     property <bool> settled;

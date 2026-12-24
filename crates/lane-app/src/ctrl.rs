@@ -247,6 +247,9 @@ enum Step {
     Remove,
 }
 
+/// Past this many rows added and removed, a list is given over again whole.
+const MOST_MOVED: usize = 32;
+
 /// How to get from `was` to `now`, or `None` when so much moved that starting over is less work.
 /// `same` says whether two rows stand for one thing. A row is only ever changed into the same thing
 /// as before: a button being pressed on it, or one the keyboard is on, then still means what it did.
@@ -263,6 +266,9 @@ fn steps<K: PartialEq>(was: &[K], now: &[K], same: impl Fn(&K, &K) -> bool) -> O
             steps.push(Step::Remove);
             at += 1;
             moved += 1;
+            if moved > MOST_MOVED {
+                return None;
+            }
         }
         match was.get(at) {
             Some(old) if same(old, new) => {
@@ -274,13 +280,13 @@ fn steps<K: PartialEq>(was: &[K], now: &[K], same: impl Fn(&K, &K) -> bool) -> O
                 moved += 1;
             }
         }
-        if moved > 32 {
+        if moved > MOST_MOVED {
             return None;
         }
     }
     let left = was.len() - at;
     steps.extend((0..left).map(|_| Step::Remove));
-    (moved + left <= 32).then_some(steps)
+    (moved + left <= MOST_MOVED).then_some(steps)
 }
 
 /// Changes a list's rows into others, touching as few as it can: the rows that stay the same are
@@ -1037,7 +1043,12 @@ impl Ctrl {
             self.show_draft();
         }
         // Once what is gone has left the screen.
-        Timer::single_shot(Duration::from_millis(40), move || keep_keyboard(&ui));
+        let ui = ui.as_weak();
+        Timer::single_shot(Duration::from_millis(40), move || {
+            if let Some(ui) = ui.upgrade() {
+                keep_keyboard(&ui);
+            }
+        });
     }
 
     /// A project's tile for the theme and screen in use.
@@ -1387,7 +1398,7 @@ impl Ctrl {
                 row
             })
             .collect();
-        publish(app.get_activity(), rows, |_, _| true, |m| app.set_activity(m));
+        publish(app.get_activity(), rows, |a, b| a.id == b.id, |m| app.set_activity(m));
     }
 
     // ─── Shell actions ─────────────────────────────────────────────────────
@@ -2161,16 +2172,11 @@ impl Ctrl {
                 })
                 .collect();
             // Ticking a box changes one block: the others stay as they are, and so does what has
-            // the keyboard.
-            let shown = app.get_detail_blocks();
-            if !fresh && shown.row_count() == blocks.len() {
-                for (i, block) in blocks.into_iter().enumerate() {
-                    if shown.row_data(i).as_ref() != Some(&block) {
-                        shown.set_row_data(i, block);
-                    }
-                }
-            } else {
+            // the keyboard. A box that says something else is another box.
+            if fresh {
                 app.set_detail_blocks(model(blocks));
+            } else {
+                publish(app.get_detail_blocks(), blocks, |a, b| a.kind == b.kind && a.text == b.text, |m| app.set_detail_blocks(m));
             }
         }
         let comments: Vec<CommentRow> = self
@@ -2190,7 +2196,7 @@ impl Ctrl {
         let mut history = self.store.item_activity(item.id).unwrap_or_default();
         history.reverse();
         let history: Vec<ActivityRow> = history.iter().map(|a| Self::activity_row(a, now)).collect();
-        publish(app.get_detail_history(), history, |_, _| true, |m| app.set_detail_history(m));
+        publish(app.get_detail_history(), history, |a, b| a.id == b.id, |m| app.set_detail_history(m));
         app.set_open_id(item.id as i32);
         app.set_detail_open(true);
     }
@@ -2396,7 +2402,7 @@ impl Ctrl {
         let ui = self.ui();
         let app = ui.global::<App>();
         app.set_cal_current(now.due.as_deref().unwrap_or(&dates::today()).into());
-        app.set_cal_keyed(false);
+        app.set_cal_keyed(ui.global::<Keyboard>().get_picking());
         app.set_cal_x(x);
         app.set_cal_y(y);
         self.show_calendar();
@@ -2977,7 +2983,7 @@ impl Ctrl {
                 note: format!("{}{}", what_it_holds(b), if b.before_restore { ", before a restore" } else { "" }).into(),
             })
             .collect();
-        publish(app.get_backups(), rows, |_, _| true, |m| app.set_backups(m));
+        publish(app.get_backups(), rows, |a, b| a.title == b.title, |m| app.set_backups(m));
         self.s.borrow_mut().backups = all;
     }
 

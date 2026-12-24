@@ -110,6 +110,9 @@ component Entry inherits Rectangle {
         y: answers.y + back.y;
         width: back.width;
         height: back.height;
+        accessible-role: button;
+        accessible-label: back.text;
+        accessible-action-default => { App.send-back(root.entry.id); }
         pressed => { App.send-back(root.entry.id); }
     }
     yes-key := Keyable {
@@ -117,6 +120,9 @@ component Entry inherits Rectangle {
         y: answers.y + yes.y;
         width: yes.width;
         height: yes.height;
+        accessible-role: button;
+        accessible-label: yes.text;
+        accessible-action-default => { App.approve(root.entry.id); }
         pressed => { App.approve(root.entry.id); }
     }
     if root.marked: Cursor {

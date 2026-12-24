@@ -138,6 +138,7 @@ export component ListPage inherits Rectangle {
                     width: parent.width - 20px;
                     card: entry.card;
                     if i == root.cursor: Cursor {
+                        place: i;
                         here => {
                             list.reveal(line.absolute-position.y, line.height);
                             root.seen = i;

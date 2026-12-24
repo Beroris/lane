@@ -238,7 +238,12 @@ export component MenuHost inherits Rectangle {
             if e.text == Key.UpArrow { root.cur = Menus.next-item(root.cur < 0 ? 0 : root.cur, -1); return accept; }
             if e.text == Key.Home { root.cur = Menus.next-item(-1, 1); return accept; }
             if e.text == Key.End { root.cur = Menus.next-item(Menus.items.length, -1); return accept; }
-            if e.text == Key.Return || e.text == " " { root.pick(root.cur); return accept; }
+            if e.text == Key.Return || e.text == " " {
+                Keyboard.picking = true;
+                root.pick(root.cur);
+                Keyboard.picking = false;
+                return accept;
+            }
             // Anything else (Tab, a letter) is swallowed while the menu is open.
             accept
         }

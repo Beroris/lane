@@ -274,6 +274,7 @@ component Column inherits Rectangle {
                     visible: !slot.end;
                     card: card;
                     if i == root.cursor: Cursor {
+                        place: i;
                         border-radius: Theme.radius;
                         here => {
                             list.reveal(slot.top, slot.height - slot.gap);
