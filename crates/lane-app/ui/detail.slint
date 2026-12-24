@@ -474,6 +474,7 @@ export component DetailPanel inherits Rectangle {
                         }
                     }
                     if root.editing: Rectangle {
+                        property <bool> begun;
                         min-height: max(96px, editor.preferred-height + 20px);
                         border-radius: Theme.radius-small;
                         background: Theme.raised;
@@ -505,6 +506,9 @@ export component DetailPanel inherits Rectangle {
                                 }
                             }
                             key-pressed(e) => {
+                                // Still held from opening this, and not to be written into it.
+                                if e.repeat && !begun { return accept; }
+                                begun = true;
                                 if e.text == Key.Escape || (e.text == Key.Return && e.modifiers.control) {
                                     Keyboard.to-page += 1;
                                     return accept;
