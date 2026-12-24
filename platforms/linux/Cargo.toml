@@ -1,0 +1,26 @@
+[package]
+name = "lane-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lane for Linux."
+
+# Installed as `lane` (scripts/package-linux.sh). Under that name here it would land on top of the
+# Windows program whenever the whole workspace is built.
+[[bin]]
+name = "lane-linux"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+lane-core.workspace = true
+lane-mcp.workspace = true
+lane-app.workspace = true
+i-slint-core.workspace = true
+# Only for this feature: the system's font library is found when Lane runs. Lane can then be built
+# without it, on another system too, and `lane mcp` never loads it.
+i-slint-common = { version = "=1.18.1", default-features = false, features = ["fontconfig-dlopen"] }
+# The window itself, for its frame's theme and for asking for attention.
+slint = { workspace = true, features = ["unstable-winit-030"] }
+libc = "0.2"
+# The desktop's settings and its file dialog. Slint already talks to the desktop through it.
+zbus = { version = "5.14", default-features = false, features = ["async-io", "blocking-api"] }

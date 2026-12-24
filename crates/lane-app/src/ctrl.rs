@@ -755,7 +755,7 @@ impl Ctrl {
         };
         let dark = self.dark(mode);
         let theme = ui.global::<Theme>();
-        // Asked every time: the setting can change in Windows while the theme stays as it is.
+        // Asked every time: the setting can change in the system while the theme stays as it is.
         let motion = self.shell.animations();
         if theme.get_motion() != motion {
             theme.set_motion(motion);
@@ -1644,10 +1644,12 @@ impl Ctrl {
             (Menu::Card(item), "pick-module") => self.field_menu(Target::Item(item), "module", x, y),
             (Menu::Card(item), "pick-due") => self.field_menu(Target::Item(item), "due", x, y),
             (Menu::Card(_) | Menu::More(_), "copy-key") => {
-                if let Ok(item) = self.store.item(value)
-                    && self.shell.copy_text(&item.key)
-                {
-                    self.notice(&format!("{} copied", item.key), 0);
+                if let Ok(item) = self.store.item(value) {
+                    if self.shell.copy_text(&item.key) {
+                        self.notice(&format!("{} copied", item.key), 0);
+                    } else {
+                        self.fail("Couldn't reach the clipboard");
+                    }
                 }
             }
             (Menu::Card(_) | Menu::More(_), "archive-item") => {
@@ -2504,7 +2506,7 @@ impl Ctrl {
         command("New project", "", icons.get_folder(), Action::NewProject, &mut rows, &mut actions);
         command("Settings", "Ctrl ,", icons.get_settings(), Action::Page(3), &mut rows, &mut actions);
         command("Show or hide the sidebar", "Ctrl B", icons.get_sidebar(), Action::Sidebar, &mut rows, &mut actions);
-        command("Theme: follow Windows", "", icons.get_sun(), Action::Theme(0), &mut rows, &mut actions);
+        command(if cfg!(windows) { "Theme: follow Windows" } else { "Theme: follow the system" }, "", icons.get_sun(), Action::Theme(0), &mut rows, &mut actions);
         command("Theme: dark", "", icons.get_sun(), Action::Theme(1), &mut rows, &mut actions);
         command("Theme: light", "", icons.get_sun(), Action::Theme(2), &mut rows, &mut actions);
 
