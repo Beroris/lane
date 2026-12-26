@@ -111,7 +111,7 @@ fn serve_sync() -> i32 {
     let dir = folders::data_dir();
     let served = lane_core::Store::open(&dir.join("lane.db"))
         .map_err(|e| format!("can't open the database: {e}"))
-        .and_then(|store| lane_core::link::serve(&store, &dir, std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| e.to_string()));
+        .and_then(|store| lane_core::link::serve(&store, &dir, std::io::stdin(), std::io::stdout().lock()).map_err(|e| e.to_string()));
     match served {
         Ok(()) => 0,
         Err(e) => {

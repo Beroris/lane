@@ -10,10 +10,10 @@
 //! how it is going, for the app to show.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -26,6 +26,8 @@ const EVERY: Duration = Duration::from_secs(2);
 const LOOK: Duration = Duration::from_millis(500);
 /// How long to wait before connecting again: longer each time it fails, up to the last.
 const RETRY: [u64; 5] = [2, 5, 10, 20, 30];
+/// The computer that connects says something every few seconds. This much silence means it is gone.
+const SILENCE: Duration = Duration::from_secs(120);
 
 /// What happens to the two boards when they are first joined, or joined again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,9 +194,15 @@ fn apply(store: &Store, batch: &Value) -> Result<()> {
 
 // ─── The computer that is connected to ───
 
-/// Answers the computer that connected, until it goes.
-pub fn serve(store: &Store, dir: &Path, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-    for line in input.lines() {
+/// Answers the computer that connected, until it goes. One that went to sleep or lost its network
+/// may never say so, and it connects anew when it is back, so a long silence is taken for that. It
+/// also connects anew to a Lane that was updated.
+pub fn serve(store: &Store, dir: &Path, input: impl Read + Send + 'static, mut output: impl Write) -> std::io::Result<()> {
+    store.sync_surely().map_err(std::io::Error::other)?;
+    let program = Program::this();
+    let (send, lines) = mpsc::channel();
+    std::thread::spawn(move || BufReader::new(input).lines().try_for_each(|line| send.send(line)));
+    while let Ok(line) = lines.recv_timeout(SILENCE) {
         let line = line?;
         if line.trim().is_empty() {
             continue;
@@ -205,6 +213,9 @@ pub fn serve(store: &Store, dir: &Path, input: impl BufRead, mut output: impl Wr
         };
         writeln!(output, "{reply}")?;
         output.flush()?;
+        if program.replaced() {
+            break;
+        }
     }
     Ok(())
 }
@@ -441,6 +452,9 @@ impl Program {
 /// Keeps the board the same as the other computer's for as long as `sync.json` says to. Also
 /// returns, with `true`, when Lane was updated and the new one should go on with it.
 pub fn run(store: &Store, dir: &Path) -> bool {
+    if let Err(e) = store.sync_surely() {
+        Status::show(dir, How::Failed, &e.to_string());
+    }
     let program = Program::this();
     let mut failures = 0;
     while let Some(target) = Target::read(dir) {

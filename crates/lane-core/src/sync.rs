@@ -391,6 +391,14 @@ impl Store {
         Ok(())
     }
 
+    /// From here on, what this connection saves is on the disk before it goes on. The other computer
+    /// is told what this one has and sent, and a power cut must not take that back: it would look
+    /// like a board put back from a copy.
+    pub(crate) fn sync_surely(&self) -> Result<()> {
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        Ok(())
+    }
+
     /// Says which board both computers should go on with, after this one was put back from a copy.
     pub fn sync_settle(&self, answer: Restored) -> Result<()> {
         self.conn.execute("UPDATE sync_state SET restored = ?1", [answer as i64])?;
@@ -625,7 +633,7 @@ impl Store {
     fn bury(&self, d: &Value) -> Result<()> {
         let stamp = stamp_from(&d["s"])?;
         self.conn.execute(
-            "INSERT INTO sync_dead(uid, tbl, stamp, node, seen, seq) VALUES(?1, ?2, ?3, ?4, ?5, 0) 
+            "INSERT INTO sync_dead(uid, tbl, stamp, node, seen, seq) VALUES(?1, ?2, ?3, ?4, ?5, 0)
                  ON CONFLICT DO UPDATE SET stamp = excluded.stamp, node = excluded.node, seen = excluded.seen WHERE excluded.stamp > stamp",
             params![text(d, "u")?, text(d, "t")?, stamp.0, stamp.1, d["seen"].to_string()],
         )?;
