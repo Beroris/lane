@@ -202,7 +202,7 @@ Lane then runs `lane sync` as a systemd user service, so agents' changes are sen
 closed. "Turn off" in Settings removes it.
 
 - When both computers change the same field of an item, the later change stays. Changes to different
-  fields are all kept. The item's history keeps a description that lost.
+  fields are all kept. The item's history keeps a title, move or description that lost.
 - When one computer deletes an item and the other changes it before hearing of that, the item stays.
 - New items get even numbers on one computer and odd ones on the other, so numbers have gaps.
 - After you restore a backup, sync waits until you say in Settings which board both should have.

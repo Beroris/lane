@@ -293,8 +293,9 @@ struct Later {
     touched: Vec<(&'static str, Id, &'static str)>,
     /// Rows that got a name, which another may have.
     named: Vec<(&'static str, Id)>,
-    /// Descriptions that lost to one written on the other computer without having seen it.
-    replaced: Vec<(Id, String)>,
+    /// What lost to a change made on the other computer without having seen it: what the history
+    /// says, and the whole text of a description.
+    replaced: Vec<(Id, String, Option<String>)>,
 }
 
 impl Store {
@@ -580,9 +581,8 @@ impl Store {
             for (table, id, field) in &later.touched {
                 self.touch(table, *id, field)?;
             }
-            for (id, was) in &later.replaced {
-                let item = self.item(*id)?;
-                self.log_with(&item, "Sync", "kept a description that was edited on both computers at once: the later one is shown", Some(was))?;
+            for (id, says, was) in &later.replaced {
+                self.log_with(&self.item(*id)?, "Sync", says, was.as_deref())?;
             }
             for (table, id) in &later.named {
                 self.join_twins(table, *id)?;
@@ -693,17 +693,34 @@ impl Store {
             let theirs = stamps.get(field).unwrap_or(&base);
             (theirs > here.get(field).unwrap_or(&here_base)).then_some(theirs)
         };
-        if let ("items", Some((at, node)), Some((their_at, their_node))) = (t.name, here.get("description"), stamps.get("description"))
-            && *node == both.me
-            && *at > both.seen_of_me
-            && *their_at > both.seen.get(their_node).copied().unwrap_or(0)
-        {
-            // Neither had seen the other's text. The one that isn't kept goes into the history.
-            let (mine, theirs) = (self.item(id)?.description, text(&row["v"], "description")?.to_string());
-            let lost = if newer("description").is_some() { &mine } else { &theirs };
-            if mine != theirs && !lost.is_empty() {
-                later.replaced.push((id, lost.clone()));
+        for field in ["title", "status_id", "description"] {
+            let ("items", Some((at, node)), Some((their_at, their_node))) = (t.name, here.get(field), stamps.get(field)) else { continue };
+            if *node != both.me || *at <= both.seen_of_me || *their_at <= both.seen.get(their_node).copied().unwrap_or(0) {
+                continue;
             }
+            // Neither had seen the other's change. The one that isn't kept goes into the history.
+            let item = self.item(id)?;
+            let (mine, theirs) = match field {
+                "title" => (item.title, text(&row["v"], field)?.to_string()),
+                "description" => (item.description, text(&row["v"], field)?.to_string()),
+                _ => {
+                    let theirs = match self.value(field, value(field)?)? {
+                        Sql::Integer(column) => self.status(column)?.name,
+                        // It was moved to a column that is gone by now.
+                        _ => String::new(),
+                    };
+                    (self.status(item.status_id)?.name, theirs)
+                }
+            };
+            let lost = if newer(field).is_some() { &mine } else { &theirs };
+            if mine == theirs || lost.is_empty() {
+                continue;
+            }
+            later.replaced.push(match field {
+                "title" => (id, format!("kept the later of two titles given on both computers at once. The other was \"{lost}\""), None),
+                "description" => (id, "kept a description that was edited on both computers at once: the later one is shown".into(), Some(lost.clone())),
+                _ => (id, format!("kept the later of two moves made on both computers at once. The other was to {lost}"), None),
+            });
         }
         for field in t.fields {
             let Some(stamp) = newer(field) else { continue };

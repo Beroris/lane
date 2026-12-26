@@ -264,6 +264,42 @@ fn a_description_that_loses_stays_in_the_history() {
 }
 
 #[test]
+fn a_title_or_move_that_loses_is_named_in_the_history() {
+    for pc_last in [true, false] {
+        let two = Two::joined(&format!("lost-move-{pc_last}"));
+        let (first, last) = if pc_last { (&two.laptop, &*two.pc) } else { (&*two.pc, &two.laptop) };
+        let both = |s: &Store, title: &str, to: &str| {
+            change(s, "WEB-1", ItemPatch { title: Some(title.into()), status_id: Some(column(s, to)), ..Default::default() })
+        };
+        both(first, "Earlier", "In Review");
+        wait();
+        both(last, "Later", "Done");
+        two.sync();
+        let said = |s: &Store| -> Vec<String> {
+            let id = s.item_by_key("WEB-1").unwrap().id;
+            s.item_activity(id).unwrap().into_iter().filter(|a| a.actor == "Sync").map(|a| a.text).collect()
+        };
+        for s in [&*two.pc, &two.laptop] {
+            let i = s.item_by_key("WEB-1").unwrap();
+            assert_eq!((i.title.as_str(), i.status_id), ("Later", column(s, "Done")));
+            let said = said(s);
+            assert_eq!(said.len(), 2);
+            assert!(said.iter().any(|t| t.ends_with("The other was \"Earlier\"")), "{said:?}");
+            assert!(said.iter().any(|t| t.ends_with("The other was to In Review")), "{said:?}");
+        }
+        // The same move on both, or one after the other, loses nothing.
+        both(first, "Same", "To Do");
+        both(last, "Same", "To Do");
+        two.sync();
+        both(first, "Third", "Done");
+        two.sync();
+        both(last, "Fourth", "To Do");
+        two.sync();
+        assert_eq!(said(&two.pc).len(), 2);
+    }
+}
+
+#[test]
 fn a_deleted_item_comes_back_only_if_it_was_changed_unseen() {
     for pc_deletes in [true, false] {
         let two = Two::joined(&format!("deletes-{pc_deletes}"));
