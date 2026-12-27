@@ -201,8 +201,21 @@ pub fn serve(store: &Store, dir: &Path, input: impl Read + Send + 'static, mut o
     store.sync_surely().map_err(std::io::Error::other)?;
     let program = Program::this();
     let (send, lines) = mpsc::channel();
-    std::thread::spawn(move || BufReader::new(input).lines().try_for_each(|line| send.send(line)));
-    while let Ok(line) = lines.recv_timeout(SILENCE) {
+    let (next, wanted) = mpsc::channel();
+    // It reads only when told to, never while an answer is being written. Windows' SSH server gives
+    // one pipe for both, and there a read that is waiting ends, as if at the end, when a write does.
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(input).lines();
+        while wanted.recv().is_ok() {
+            let Some(line) = lines.next() else { break };
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    while next.send(()).is_ok()
+        && let Ok(line) = lines.recv_timeout(SILENCE)
+    {
         let line = line?;
         if line.trim().is_empty() {
             continue;
@@ -494,6 +507,12 @@ pub fn run(store: &Store, dir: &Path) -> bool {
     false
 }
 
+/// Whether a line from SSH may say why it stopped. It also gives advice, such as three lines about
+/// the other computer's encryption, each starting with `**`.
+fn is_reason(line: &str) -> bool {
+    !line.is_empty() && !line.starts_with("**") && !line.starts_with("Warning: Permanently added")
+}
+
 fn connect(store: &Store, dir: &Path, target: &Target, program: &Program) -> std::result::Result<(), End> {
     let mut child = target
         .start()
@@ -512,7 +531,7 @@ fn connect(store: &Store, dir: &Path, target: &Target, program: &Program) -> std
         move || {
             for line in BufReader::new(errors).split(b'\n').map_while(std::io::Result::ok) {
                 let line = String::from_utf8_lossy(&line).trim().to_string();
-                if let (false, Ok(mut said)) = (line.is_empty(), said.lock()) {
+                if let (true, Ok(mut said)) = (is_reason(&line), said.lock()) {
                     *said = line;
                 }
             }
@@ -553,5 +572,55 @@ fn keep(store: &Store, dir: &Path, target: &Target, program: &Program, peer: Pee
         if Target::read(dir).as_ref() != Some(&target) || program.replaced() {
             return Err(End::Changed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Notes when it is read from or written to.
+    #[derive(Clone)]
+    struct Pipe(Arc<Mutex<Vec<&'static str>>>, usize);
+
+    impl Read for Pipe {
+        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().push("read");
+            self.1 += 1;
+            if self.1 > 3 {
+                return Ok(0);
+            }
+            to[..3].copy_from_slice(b"{}\n");
+            Ok(3)
+        }
+    }
+
+    impl Write for Pipe {
+        fn write(&mut self, from: &[u8]) -> std::io::Result<usize> {
+            // Long enough for a read that doesn't wait its turn to get in first.
+            std::thread::sleep(Duration::from_millis(20));
+            let mut done = self.0.lock().unwrap();
+            if done.last() != Some(&"write") {
+                done.push("write");
+            }
+            Ok(from.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn nothing_is_read_while_an_answer_is_written() {
+        let pipe = Pipe(Arc::default(), 0);
+        serve(&Store::in_memory().unwrap(), Path::new(""), pipe.clone(), pipe.clone()).unwrap();
+        assert_eq!(*pipe.0.lock().unwrap(), ["read", "write", "read", "write", "read", "write", "read"]);
+    }
+
+    #[test]
+    fn advice_from_ssh_is_not_taken_for_the_reason() {
+        assert!(is_reason("ssh: connect to host pc port 22: No route to host"));
+        assert!(!is_reason("** The server may need to be upgraded. See https://openssh.com/pq.html"));
+        assert!(!is_reason(""));
     }
 }
