@@ -47,6 +47,7 @@ GNOME, copying and pasting go through Xwayland, which is there unless it was rem
 - **A command palette** (`Ctrl K`) that searches items and runs every command.
 - **Dark and light themes** that follow the system, or stay where you put them.
 - **Automatic backups**, one for each day it is used, and a way to restore them.
+- **Sync** between two computers over SSH, with no server in between.
 - **An MCP server** in the same program: `lane mcp`.
 
 ## Keys
@@ -158,8 +159,55 @@ board is backed up first, so a restore can be undone the same way.
   start servers without your variables. If you use this one or `LANE_DATA`, put it in the agent's
   entry for Lane too, or the agent gets a board of its own.
 
-Each computer has its own board. Don't put the file in a synced or network folder to share it:
-SQLite can't keep it whole when two computers use it that way.
+Don't put the file in a synced or network folder to share it. SQLite can't keep it whole when two
+computers use it that way. Use [sync](#the-same-board-on-two-computers) instead.
+
+## The same board on two computers
+
+Lane can keep one board on two computers. Each has all of it, and you and your agents can work on
+either while the other is off. When both are on, a change shows on the other one within a few
+seconds.
+
+A Linux computer connects to the other one over SSH. The other can run Windows or Linux, and needs
+Lane and an SSH server. Lane itself never listens on the network.
+
+1. On the Linux computer, make a key without a passphrase for this alone:
+   `ssh-keygen -t ed25519 -f ~/.ssh/lane-sync`.
+2. On the other computer, add the public key to the SSH server's `authorized_keys` with the one
+   command it may run in front of it:
+
+   ```
+   restrict,from="192.168.1.0/24",command="cmd /c C:\path\to\Lane.exe sync-serve" ssh-ed25519 AAAA...
+   ```
+
+   `from` is the network the key works on: change it to yours, or leave it out. A path with spaces
+   needs `\"` on both sides of it. `cmd /c` is for Windows only: without it, an SSH server that uses
+   PowerShell doesn't wait for Lane. On Windows, the file for an administrator's account is
+   `C:\ProgramData\ssh\administrators_authorized_keys`. Edit it from an elevated prompt and keep
+   its permissions, or the SSH server ignores it.
+3. Name that computer in `~/.ssh/config` on the Linux one, then run `ssh my-pc-lane` once in a
+   terminal to accept its host key. It then waits without printing anything. Press `Ctrl C`.
+
+   ```
+   Host my-pc-lane
+     HostName my-pc.local
+     User me
+     IdentityFile ~/.ssh/lane-sync
+     IdentitiesOnly yes
+   ```
+4. In Lane on the Linux computer, open Settings → Sync → Connect and give `my-pc-lane`. That
+   computer gets the other one's board. If it has projects of its own, "Combine boards" keeps the
+   projects of both.
+
+Lane then runs `lane sync` as a systemd user service, so agents' changes are sent with the window
+closed. "Turn off" in Settings removes it.
+
+- When both computers change the same field of an item, the later change stays. Changes to different
+  fields are all kept. The item's history keeps a title, move or description that lost.
+- When one computer deletes an item and the other changes it before hearing of that, the item stays.
+- New items get even numbers on one computer and odd ones on the other, so numbers have gaps.
+- After you restore a backup, sync waits until you say in Settings which board both should have.
+- It works between two computers, not more. Both need the same version of Lane's sync.
 
 ## Build it
 
@@ -196,11 +244,11 @@ script also runs on Windows, in Git Bash, with [Zig](https://ziglang.org) and
 
 | Folder | Holds |
 | --- | --- |
-| `crates/lane-core` | The store: SQLite schema, items, ordering, history, backups |
+| `crates/lane-core` | The store: SQLite schema, items, ordering, history, backups, sync |
 | `crates/lane-mcp` | The MCP server, over any reader and writer |
 | `crates/lane-app` | The interface (Slint) and its controller, with nothing tied to one system |
-| `platforms/windows` | The program: window frame, single instance, clipboard, `mcp` and `--quit` |
-| `platforms/linux` | The same for Linux: Wayland and X11, the desktop's theme and file dialog, the app list entry |
+| `platforms/windows` | The program: window frame, single instance, clipboard, `mcp`, `sync-serve` and `--quit` |
+| `platforms/linux` | The same for Linux: Wayland and X11, the desktop's theme and file dialog, the app list entry, `sync` and its service |
 
 The app and the server are separate processes sharing the database. The app asks SQLite once a
 second whether anything changed, and redraws only when it has.

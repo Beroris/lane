@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/lane-core", "crates/lane-mcp", "crates/lane-app", "platforms/windows", "platforms/linux"]
 
 [workspace.package]
-version = "1.2.0"
+version = "1.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-only"
@@ -50,6 +50,13 @@ panic = "abort"
 # for size (3.5 MB less). The renderer, text shaping and Slint itself stay at full speed.
 [profile.release.package.lane-app]
 opt-level = "s"
+
+# For trying things out. Never installed or released.
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
 
 [profile.dev]
 opt-level = 1

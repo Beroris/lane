@@ -16,10 +16,11 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::dates;
 use crate::store::{Error, Result, Store, VERSION, invalid};
+use crate::sync::Restored;
 
 /// Daily copies kept.
 const KEEP: usize = 7;
-/// Copies kept of what was there before one was put back.
+/// Copies kept of what was there before something replaced it.
 const KEEP_BEFORE: usize = 3;
 const DAILY: &str = "lane-";
 const BEFORE: &str = "lane-before-restore-";
@@ -30,7 +31,7 @@ pub struct Backup {
     pub path: PathBuf,
     /// When it was made.
     pub made_at: i64,
-    /// It holds what was on the board before another copy was put back.
+    /// It holds what was on the board before something replaced it: another copy, or sync.
     pub before_restore: bool,
     pub projects: i64,
     pub items: i64,
@@ -169,13 +170,14 @@ impl Store {
     /// Puts a copy back: the board becomes what it was then, for every program that has it open.
     /// What is there now is copied first, so this can be undone the same way.
     pub fn restore(&self, copy: &Path) -> Result<()> {
-        let (Some(dir), Some(file)) = (self.backup_dir(), self.conn.path()) else { return invalid("this board isn't in a file") };
+        let Some(file) = self.conn.path().filter(|p| !p.is_empty()) else { return invalid("this board isn't in a file") };
         let from = open_copy(copy)?;
         let sound: String = from.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
         if sound != "ok" {
             return invalid(format!("that copy is damaged: {sound}"));
         }
-        self.copy_to(&dir, &dir.join(format!("{BEFORE}{}.db", dates::file_stamp())))?;
+        self.back_up_before()?;
+        let synced = self.sync_state()?;
 
         let mut live = Connection::open(file)?;
         live.busy_timeout(Duration::from_secs(5))?;
@@ -192,8 +194,26 @@ impl Store {
             }
         }
         // A copy from an older version is brought up to this one.
-        Store::init(live)?;
+        let live = Store::init(live)?;
+        // The copy may have what sync knew back then, which is no longer true.
+        match synced {
+            // The two boards are no longer in step, and the user says which one to go on with.
+            Some(was) => live.write(|| {
+                live.sync_start(was.slot, false, None)?;
+                if let (Some(peer), Some(with)) = (&was.peer, &was.with) {
+                    live.sync_set_peer(peer, with)?;
+                }
+                live.sync_settle(Restored::Ask)
+            })?,
+            None => live.sync_off()?,
+        }
         Ok(())
+    }
+
+    /// Copies the board as it is now, before something replaces it.
+    pub(crate) fn back_up_before(&self) -> Result<()> {
+        let Some(dir) = self.backup_dir() else { return Ok(()) };
+        self.copy_to(&dir, &dir.join(format!("{BEFORE}{}.db", dates::file_stamp())))
     }
 }
 
