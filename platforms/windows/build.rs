@@ -20,6 +20,11 @@ fn main() {
     std::fs::write(&rc_path, rc).unwrap();
     embed_resource::compile(&rc_path, embed_resource::NONE).manifest_required().unwrap();
 
+    // Take every DLL the program names from Windows' own folder. See `src/system.rs`.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/DEPENDENTLOADFLAG:0x800");
+    }
+
     // The interface's system libraries are loaded when first called instead of at start. The app
     // loads them all anyway; `lane mcp`, of which several run at once, never calls most of them,
     // and starts faster, with fewer handles and half the memory, for not having them.

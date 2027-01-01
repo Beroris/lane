@@ -13,11 +13,13 @@
 mod instance;
 mod repaint;
 mod shell;
+mod system;
 mod util;
 
 use std::rc::Rc;
 
 fn main() {
+    system::only_system_dlls();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("mcp") => std::process::exit(serve_mcp(&args[1..])),
