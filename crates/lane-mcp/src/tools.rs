@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use lane_core::{Error, Id, Item, ItemPatch, Kind, Label, Module, NewItem, Priority, Project, Status, StatusKind, Store, TextEdit, dates};
 use serde_json::{Map, Value, json};
 
+use crate::picture;
+
 type Out = Result<Value, String>;
 
 /// The description of each item as this agent last saw it, to tell when it is about to replace one
@@ -603,16 +605,11 @@ pub fn run(store: &Store, actor: &str, seen: &mut Seen, name: &str, args: &Value
             let scope = Scope::pick(store, args)?;
             // Unlike other fields, an empty path means something: no picture.
             let path = args.get("path").and_then(Value::as_str).ok_or("\"path\" is required")?.trim();
-            let picture = if path.is_empty() {
-                None
-            } else {
-                let size = std::fs::metadata(path).map_err(|e| format!("can't read {path}: {e}"))?.len();
-                if size > lane_core::icon::MAX_FILE {
-                    return Err(format!("{path} is too large for an icon"));
-                }
-                Some(std::fs::read(path).map_err(|e| format!("can't read {path}: {e}"))?)
-            };
-            let p = store.set_project_icon(scope.project.id, picture.as_deref()).map_err(fail)?;
+            let picture = if path.is_empty() { None } else { Some(picture::read(path)?) };
+            let p = store.set_project_icon(scope.project.id, picture.as_deref()).map_err(|e| match e {
+                Error::Invalid(_) => picture::UNUSABLE.into(),
+                e => fail(e),
+            })?;
             Ok(json!({ "project": p.key, "name": p.name, "icon": p.icon.is_some() }))
         }
         _ => Err(format!("unknown tool: {name}")),
