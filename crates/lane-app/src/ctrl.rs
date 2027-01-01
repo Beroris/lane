@@ -595,6 +595,7 @@ impl Ctrl {
             let _ = weak.upgrade_in_event_loop(move |ui| ui.global::<Theme>().set_mono(name.into()));
         }));
         app.set_version(env!("CARGO_PKG_VERSION").into());
+        app.set_report_note(lane_core::report::hint(env!("CARGO_PKG_VERSION"), &self.shell.system_name()).into());
         app.set_colour_choices(model(COLOURS.iter().map(|(_, hex)| hex_color(hex)).collect()));
         app.set_data_path(self.data_dir.join("lane.db").to_string_lossy().as_ref().into());
         let exe = self.exe.to_string_lossy().into_owned();
@@ -811,6 +812,9 @@ impl Ctrl {
         });
         bind!(self, app.on_open_data_folder, |c| {
             c.shell.open_folder(&c.data_dir);
+        });
+        bind!(self, app.on_report_problem, |c| {
+            c.shell.open_url(&lane_core::report::form_url(env!("CARGO_PKG_VERSION"), &c.shell.system_name()));
         });
         bind!(self, app.on_notice_dismissed, |c| {
             c.ui().global::<App>().set_notice_visible(false);

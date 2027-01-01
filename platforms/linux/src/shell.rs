@@ -75,6 +75,14 @@ impl Shell for LinuxShell {
         .unwrap_or(false)
     }
 
+    fn open_url(&self, url: &str) {
+        self.open_folder(Path::new(url));
+    }
+
+    fn system_name(&self) -> String {
+        lane_core::report::linux_name(&std::fs::read_to_string("/etc/os-release").unwrap_or_default())
+    }
+
     fn open_folder(&self, path: &Path) {
         let started = Command::new("xdg-open").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         if let Ok(mut child) = started {

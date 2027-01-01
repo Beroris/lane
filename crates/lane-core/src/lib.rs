@@ -7,6 +7,7 @@ pub mod dates;
 pub mod icon;
 pub mod link;
 mod model;
+pub mod report;
 mod seed;
 mod store;
 mod sync;
