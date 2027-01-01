@@ -3,12 +3,14 @@
 //! An agent can be talked into things by text it reads, so the file has to be on this computer:
 //! only opening one on a stranger's server would already tell that server who is asking. And
 //! whatever is wrong gets the same answer, so that an agent can't learn from it which files exist.
+//!
+//! A drive letter the user gave to a network folder counts as this computer: they chose that server.
 
 use std::path::{Component, Path, PathBuf, Prefix};
 
 /// The answer to every path that gives no icon.
 pub const UNUSABLE: &str = "that can't be used as an icon: give the full path of a PNG, JPEG, ICO, BMP or SVG file on this computer, \
-at most 20 MB and 8192 pixels a side";
+at most 20 MB and 8192 pixels a side, or less with more colour depth";
 
 /// More links than this in one path go round in circles.
 const LINKS: usize = 16;
@@ -45,11 +47,16 @@ fn on_this_computer(path: &Path, links: usize) -> Option<PathBuf> {
 
 /// A full path that starts at a drive, or at the root where there are no drives. Windows also has
 /// paths that start at a server (`\\server\share`, `//server/share`, `\\?\UNC\server\share`) or a
-/// device (`\\.\pipe\name`).
+/// device (`\\.\pipe\name`). `\\?\Volume{…}` is a disk here, and what a folder that one is mounted at
+/// links to.
 fn is_local(path: &Path) -> bool {
     path.is_absolute()
         && match path.components().next() {
-            Some(Component::Prefix(start)) => matches!(start.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+            Some(Component::Prefix(start)) => match start.kind() {
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+                Prefix::Verbatim(name) => name.to_string_lossy().starts_with("Volume{"),
+                _ => false,
+            },
             _ => cfg!(not(windows)),
         }
 }
@@ -65,7 +72,7 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            for path in [r"C:\icons\a.png", "C:/icons/a.png", r"\\?\C:\icons\a.png"] {
+            for path in [r"C:\icons\a.png", "C:/icons/a.png", r"\\?\C:\icons\a.png", r"\\?\Volume{26a21bda-0000-0000-0000-100000000000}\a.png"] {
                 assert!(is_local(Path::new(path)), "{path}");
             }
             for path in [
@@ -97,6 +104,15 @@ mod tests {
         assert_eq!(read(&text("real/a.png")).unwrap(), b"a");
         assert_eq!(read(&text("real")).unwrap_err(), UNUSABLE);
 
+        // A junction, which every account may make, is followed like a link.
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(dir.join("junction")).arg(dir.join("real")).output().unwrap();
+            assert!(made.status.success());
+            assert_eq!(on_this_computer(&dir.join("junction/a.png"), LINKS), Some(dir.join("real").join("a.png")));
+            assert_eq!(read(&text("junction/a.png")).unwrap(), b"a");
+        }
+
         #[cfg(windows)]
         let link = |target: &str, name: &str| std::os::windows::fs::symlink_dir(target, dir.join(name));
         #[cfg(not(windows))]
@@ -108,11 +124,10 @@ mod tests {
             assert_eq!(read(&text("round/a.png")).unwrap_err(), UNUSABLE);
             #[cfg(windows)]
             {
-                // Nothing answers to that name, so a try at it would take seconds.
+                // Refused before anything is opened: the answer alone would be the same after a try.
                 link(r"\\lane-test.invalid\share", "there").unwrap();
-                let asked = std::time::Instant::now();
-                assert_eq!(read(&text("there/a.png")).unwrap_err(), UNUSABLE);
-                assert!(asked.elapsed() < std::time::Duration::from_millis(500));
+                assert_eq!(on_this_computer(&dir.join("there/a.png"), LINKS), None);
+                assert_eq!(on_this_computer(&dir.join("there"), LINKS), None);
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
