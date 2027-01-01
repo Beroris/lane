@@ -5,10 +5,10 @@
 A small, fast project board for Windows and Linux that your coding agents can use too.
 
 Lane keeps projects as kanban boards: columns, cards, labels, modules, due dates, Markdown
-descriptions, comments and a history of every change to an item. It is one native program written
-in Rust, it keeps everything in one file on your PC, and it has an MCP server built in, so Claude
-Code, Codex and other agents can read the board, file items, move them and leave comments while
-you watch the cards change.
+descriptions, comments and a history of each item. It is one native program written in Rust, it
+keeps everything in one file on your PC, and it has an MCP server built in, so Claude Code, Codex
+and other agents can read the board, file items, move them and leave comments while you watch the
+cards change.
 
 ![The board](assets/screenshot.png)
 
