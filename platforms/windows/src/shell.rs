@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use crate::util::{user_dword, wide};
+use crate::util::{os_build, user_dword, wide};
 
 pub struct WinShell;
 
@@ -134,6 +134,14 @@ impl Shell for WinShell {
         // On its own thread: the dialog runs its own message loop, and the interface's must keep turning.
         let owner = hwnd(window).map(|h| h.0 as isize);
         let _ = std::thread::Builder::new().name("lane-pick".into()).spawn(move || done(pick_picture(owner)));
+    }
+
+    fn open_url(&self, url: &str) {
+        self.open_folder(Path::new(url));
+    }
+
+    fn system_name(&self) -> String {
+        lane_core::report::windows_name(os_build())
     }
 
     fn open_folder(&self, path: &Path) {

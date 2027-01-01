@@ -40,6 +40,8 @@ component Row inherits Rectangle {
     in property <string> title;
     in property <string> note;
     in property <bool> last;
+    // The note runs on to more lines instead of being cut short.
+    in property <bool> wraps;
     min-height: 54px;
     HorizontalLayout {
         spacing: 16px;
@@ -48,6 +50,9 @@ component Row inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 1px;
+            // Room over and under a note of several lines.
+            padding-top: root.wraps ? 8px : 0px;
+            padding-bottom: root.wraps ? 8px : 0px;
             Text {
                 text: root.title;
                 color: Theme.text;
@@ -58,6 +63,7 @@ component Row inherits Rectangle {
                 text: root.note;
                 color: Theme.tertiary;
                 font-size: Theme.small;
+                wrap: root.wraps ? word-wrap : no-wrap;
                 overflow: elide;
             }
         }
@@ -298,7 +304,16 @@ export component SettingsPage inherits Rectangle {
                     Row {
                         title: "Lane " + App.version;
                         note: "Free software under the GNU General Public License, version 3.";
+                    }
+                    Row {
+                        title: "Report a problem";
+                        note: App.report-note;
+                        wraps: true;
                         last: true;
+                        Button {
+                            text: "Open GitHub";
+                            clicked => { App.report-problem(); }
+                        }
                     }
                 }
             }

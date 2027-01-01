@@ -40,6 +40,11 @@ pub trait Shell {
     fn copy_text(&self, text: &str) -> bool;
     /// Shows a folder in the system's file manager.
     fn open_folder(&self, path: &Path);
+    /// Opens a web page in the browser. Only ever given an address of Lane's own.
+    fn open_url(&self, url: &str);
+    /// The system and its version alone, such as "Windows 11 (build 26200)", for the form that
+    /// reports a problem.
+    fn system_name(&self) -> String;
     /// Asks the user for a picture file, in the system's own dialog over the window. Returns at
     /// once; `done` gets the file, or `None` when they cancel, and may be called on any thread.
     fn pick_picture(&self, window: &slint::Window, done: Box<dyn FnOnce(Option<PathBuf>) + Send>);
