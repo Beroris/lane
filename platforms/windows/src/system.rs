@@ -13,6 +13,11 @@ pub fn only_system_dlls() {
     }
 }
 
+// The Visual C++ runtime is built in, because a PC may not have it. Release builds check it too:
+// a RUSTFLAGS of the shell's own would quietly replace what .cargo/config.toml says.
+#[cfg(target_env = "msvc")]
+const _: () = assert!(cfg!(target_feature = "crt-static"), ".cargo/config.toml wasn't used");
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,13 +39,6 @@ mod tests {
             assert!(config != 0 && long(config) >= 80, "no load configuration");
             assert_eq!((base.add(config + 78) as *const u16).read_unaligned() as u32, LOAD_LIBRARY_SEARCH_SYSTEM32.0);
         }
-    }
-
-    /// Nor does it name the Visual C++ runtime, which a PC may not have.
-    #[test]
-    #[cfg(target_env = "msvc")]
-    fn the_c_runtime_is_built_in() {
-        const { assert!(cfg!(target_feature = "crt-static"), ".cargo/config.toml wasn't used") };
     }
 
     #[test]
