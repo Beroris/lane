@@ -50,6 +50,9 @@ component Row inherits Rectangle {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 1px;
+            // Room over and under a note of several lines.
+            padding-top: root.wraps ? 8px : 0px;
+            padding-bottom: root.wraps ? 8px : 0px;
             Text {
                 text: root.title;
                 color: Theme.text;
