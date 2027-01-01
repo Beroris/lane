@@ -5,10 +5,10 @@
 A small, fast project board for Windows and Linux that your coding agents can use too.
 
 Lane keeps projects as kanban boards: columns, cards, labels, modules, due dates, Markdown
-descriptions, comments and a history of every change. It is one native program written in Rust,
-it keeps everything in one file on your PC, and it has an MCP server built in, so Claude Code,
-Codex and other agents can read the board, file items, move them and leave comments while you
-watch the cards change.
+descriptions, comments and a history of each item. It is one native program written in Rust, it
+keeps everything in one file on your PC, and it has an MCP server built in, so Claude Code, Codex
+and other agents can read the board, file items, move them and leave comments while you watch the
+cards change.
 
 ![The board](assets/screenshot.png)
 
@@ -71,7 +71,8 @@ GNOME, copying and pasting go through Xwayland, which is there unless it was rem
 
 ## Connect an agent
 
-Settings → Agents shows these with the right path filled in, ready to copy.
+Settings → Agents has the Claude Code command and the JSON below with the right path filled in,
+ready to copy.
 
 Claude Code:
 
@@ -118,8 +119,9 @@ board at once: each change is saved whole or not at all, and an agent can't repl
 that has been edited since it read it.
 
 Agents can't delete anything, and a label or module they name has to exist already: a typo gets
-an error that lists the real ones instead of a new label. Whatever an agent does is recorded in
-the item's history under the name it connected with.
+an error that lists the real ones instead of a new label. Whatever an agent does to an item is
+recorded in its history, under the name the agent connected with. Making a project, label or
+module and changing a project's icon aren't recorded anywhere.
 
 To give an agent less, put one of these after `mcp`. The server then neither lists nor runs the
 other tools.

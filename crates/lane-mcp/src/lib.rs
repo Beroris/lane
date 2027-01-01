@@ -9,6 +9,7 @@
 //! Agents can archive but not delete, and can only use labels and modules that exist (or
 //! create them on purpose with their own tools), so a busy agent can't empty or clutter a board.
 
+mod picture;
 mod tools;
 
 use std::io::{self, BufRead, Write};
@@ -329,8 +330,15 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(set["icon"], true);
         assert_eq!(ok(&mut s, "list_projects", json!({}))["projects"][0]["has_icon"], true);
-        let (failed, why) = call(&mut s, "set_project_icon", json!({ "path": "C:/no/such/file.png" }));
-        assert!(failed && why.contains("can't read"), "{why}");
+        // A file that isn't there, one that isn't a picture and one on a server get the same answer.
+        let text = std::env::temp_dir().join(format!("lane-icon-test-{}.txt", std::process::id()));
+        std::fs::write(&text, "not a picture").unwrap();
+        for path in ["C:/no/such/file.png", &text.to_string_lossy(), r"\\lane-test.invalid\share\icon.png"] {
+            let (failed, why) = call(&mut s, "set_project_icon", json!({ "path": path }));
+            assert!(failed && why == picture::UNUSABLE, "{path}: {why}");
+        }
+        std::fs::remove_file(&text).unwrap();
+        assert_eq!(ok(&mut s, "list_projects", json!({}))["projects"][0]["has_icon"], true, "the old one stays");
         assert_eq!(ok(&mut s, "set_project_icon", json!({ "path": "" }))["icon"], false);
         let bugs = ok(&mut s, "list_items", json!({ "type": "bug" }));
         assert_eq!(bugs["items"][0]["title"], "B");
